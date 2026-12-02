@@ -4,6 +4,8 @@
 
 基于 ESP、steric、orbital 三种物理描述的基元反应事件生成研究原型。三种描述分别采用多头自注意力，再通过六条有向交叉注意力通道融合。BE 仅作为外部成键/电子账本、候选边界和监督标签，不进入编码器；目标产物的三模态特征也不进入编码器。
 
+生成模型是**离散图编辑策略**，不是连续 flow matching 模型。它预测稀疏的键/电子编辑序列和 COMMIT 动作，完整事件提交后才更新 BE 账本；代码中没有 velocity field、连续时间 flow，也没有 FlowER 的 flow-matching 训练目标。
+
 本仓库提供源代码、测试和通用配置模板，不附带训练数据、个人环境、训练 checkpoint 或私人运行记录。公开默认配置是 **small / CPU / 1 epoch / batch size 1** 的入门模板，不代表推荐的生产训练规模，也不能直接用于恢复其他实验。GPU 模板同样只是示例；资源需求应在自己的数据上测量。
 
 - [架构与科学限制](ARCHITECTURE.md)
@@ -252,6 +254,12 @@ python scripts/export_public.py --dry-run
 
 **`.gitignore` 不能保护网页拖拽上传、整目录 ZIP，也不能抹去已经提交的 Git 历史。** 不要直接把工作目录整体上传；导出只选择公开代码、测试、模板和文档。若曾提交敏感信息，需另行清理历史；若包含凭据还需撤销/轮换，不能只删除当前文件。第三方作者姓名、文献、版权和许可属于必要归属信息，应保留；本次脱敏不等于已经完成第三方许可的完整审核。
 
+
+## 方法边界与归属
+
+本仓库实现的是**离散图编辑策略**：模型输出稀疏的 `(i, j, delta)` 编辑和 COMMIT，BE 只作为外部账本、标签和守恒检查，不是连续 flow matching，也没有 velocity field 或 FlowER 的 flow-matching 训练目标。
+
+BE 表示约定和基元机理生成的问题框架参考 FlowER（FongMunHong/FlowER，MIT）；这是独立实现，不是 FlowER 官方代码、官方 checkpoint，也不是 FlowER 连续 flow-matching 模型的复现。上游许可和归属保留在 `physics_backend/upstream_notices/` 和 `physics_backend/PROVENANCE.md`。
 
 ## License
 

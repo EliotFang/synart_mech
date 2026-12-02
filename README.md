@@ -10,6 +10,12 @@ cross-attention channels. The bond/electron (BE) matrix is an external ledger,
 candidate boundary, and supervision target. It is **not** an encoder input, and
 target-side physics features are not fed to the model.
 
+The generative model is a **discrete graph-edit policy**, not a continuous
+flow-matching model. It predicts a sparse sequence of bond/electron edits and a
+COMMIT action; the BE ledger is updated only after a complete event is
+committed. There is no velocity field, no continuous-time flow, and no FlowER
+flow-matching training objective in this code.
+
 This is a **code-only public release**. It does not include training data,
 personal environments, trained checkpoints, or private run records. The
 included default config is a small CPU starter template, not a recommended
@@ -355,10 +361,13 @@ the current file is not sufficient.
 
 ## Attribution and citation
 
-The BE convention and conditional electron-flow-matching formulation follow
-FlowER (FongMunHong/FlowER, MIT). This repository is an **independent
-multimodal implementation**, not the FlowER authors' official release or
-pretrained model. The upstream license and attribution are retained in:
+The bond/electron representation convention and the general problem framing
+are informed by FlowER (FongMunHong/FlowER, MIT). This repository is an
+**independent discrete graph-edit implementation**, not the FlowER authors'
+official release, not a FlowER checkpoint, and not a reimplementation of
+FlowER's continuous flow-matching/velocity-field model. No FlowER code, weights,
+or training objective is included here. The upstream license and attribution
+are retained in:
 
 ```text
 physics_backend/upstream_notices/FlowER-LICENSE

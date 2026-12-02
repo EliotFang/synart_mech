@@ -1,0 +1,20 @@
+{
+  "version": "synart-existing-physics-snapshot-20261126-v1",
+  "method": "GFN2-xTB single point; native ESP; compact occupied and virtual MO",
+  "conformer_policy": "ETKDGv3 per disconnected component, no optimization",
+  "units": "coordinates Angstrom; ESP and energies per snapshot schema",
+  "features": {
+    "threads": 1,
+    "surface_points": 32,
+    "steric_directions": 64,
+    "occupied": 8,
+    "virtual": 8,
+    "seed": 2026,
+    "timeout_seconds": 240.0,
+    "failure_policy": "error",
+    "raw_policy": "failed",
+    "electronic_temperature_kelvin": 300.0,
+    "accuracy": 1.0,
+    "max_scf_iterations": 250
+  }
+}

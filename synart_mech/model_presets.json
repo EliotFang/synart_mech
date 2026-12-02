@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "count_status": "Analytical unique-parameter estimates only; no model construction, tests, training or benchmarks were run during this change. Override fields can change the count.",
+  "presets": {
+    "small": {
+      "model": {
+        "d_model": 96,
+        "heads": 4,
+        "token_layers": 2,
+        "atom_layers": 2,
+        "fusion_layers": 2,
+        "decoder_layers": 2,
+        "scorer_layers": 2,
+        "ff_multiplier": 4,
+        "share_modal_token_layers": false,
+        "share_modal_atom_layers": false,
+        "share_fusion_destinations": false,
+        "share_event_feed_forward": false,
+        "dropout": 0.1,
+        "token_chunk_size": 128,
+        "max_event_edits": 32,
+        "max_atomic_number": 118,
+        "condition_width": 0,
+        "activation_checkpointing": false
+      },
+      "analytical_parameters": 3174917,
+      "target_parameter_range": null,
+      "notes": "Original independent branches and state_dict structure."
+    },
+    "scaled": {
+      "model": {
+        "d_model": 256,
+        "heads": 8,
+        "token_layers": 2,
+        "atom_layers": 4,
+        "fusion_layers": 3,
+        "decoder_layers": 3,
+        "scorer_layers": 2,
+        "ff_multiplier": 4,
+        "share_modal_token_layers": true,
+        "share_modal_atom_layers": true,
+        "share_fusion_destinations": true,
+        "share_event_feed_forward": true,
+        "dropout": 0.1,
+        "token_chunk_size": 128,
+        "max_event_edits": 32,
+        "max_atomic_number": 118,
+        "condition_width": 0,
+        "activation_checkpointing": false
+      },
+      "analytical_parameters": 14153733,
+      "target_parameter_range": [
+        10000000,
+        15000000
+      ],
+      "notes": "Share same-depth token and atom blocks across modalities, fusion destination weights, and within-event self/cross FFN weights; inputs, pools and states remain modality-specific."
+    },
+    "flower_scale": {
+      "model": {
+        "d_model": 256,
+        "heads": 8,
+        "token_layers": 3,
+        "atom_layers": 6,
+        "fusion_layers": 4,
+        "decoder_layers": 4,
+        "scorer_layers": 2,
+        "ff_multiplier": 4,
+        "share_modal_token_layers": false,
+        "share_modal_atom_layers": true,
+        "share_fusion_destinations": true,
+        "share_event_feed_forward": true,
+        "dropout": 0.1,
+        "token_chunk_size": 128,
+        "max_event_edits": 32,
+        "max_atomic_number": 118,
+        "condition_width": 0,
+        "activation_checkpointing": false
+      },
+      "analytical_parameters": 23106309,
+      "target_parameter_range": [
+        20000000,
+        25000000
+      ],
+      "notes": "Independent modality token stacks; share same-depth atom blocks, fusion destination weights and within-event FFN weights. Name denotes approximate parameter scale, not copied FlowER architecture."
+    },
+    "v03_large": {
+      "model": {
+        "d_model": 256,
+        "heads": 8,
+        "token_layers": 3,
+        "atom_layers": 6,
+        "fusion_layers": 4,
+        "decoder_layers": 4,
+        "scorer_layers": 2,
+        "ff_multiplier": 4,
+        "share_modal_token_layers": false,
+        "share_modal_atom_layers": true,
+        "share_fusion_destinations": true,
+        "share_event_feed_forward": true,
+        "dropout": 0.1,
+        "token_chunk_size": 128,
+        "max_event_edits": 32,
+        "max_atomic_number": 118,
+        "condition_width": 0,
+        "activation_checkpointing": false
+      },
+      "analytical_parameters": 23106309,
+      "target_parameter_range": [
+        20000000,
+        25000000
+      ],
+      "notes": "v0.3 23.1M deployment preset; same architecture as flower_scale."
+    }
+  }
+}

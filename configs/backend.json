@@ -1,0 +1,1 @@
+["python", "-m", "synart_mech.legacy_physics_backend", "--state", "{input}", "--output", "{output}", "--config", "configs/physics.json", "--cache-dir", ".cache/physics_raw"]

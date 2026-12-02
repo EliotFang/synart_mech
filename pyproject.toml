@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synart-mech"
+version = "0.4.0"
+description = "Tri-physics elementary reaction event generation and scoring"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24,<3"]
+
+[project.optional-dependencies]
+train = ["torch>=2.7,<3"]
+chem = ["rdkit>=2024.3"]
+test = ["pytest>=8"]
+
+[project.scripts]
+synart-mech = "synart_mech.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["synart_mech*", "physics_backend*"]
+
+[tool.setuptools.package-data]
+synart_mech = ["model_presets.json"]
+physics_backend = ["PROVENANCE.md", "upstream_notices/*"]

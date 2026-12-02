@@ -2,397 +2,256 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A research prototype for elementary reaction-event generation from three
-physics-derived molecular views: electrostatic potential (ESP), steric
-environment, and compact orbital features. Each view has its own multi-head
-self-attention stack; the three views are fused through six directed
-cross-attention channels. The bond/electron (BE) matrix is an external ledger,
-candidate boundary, and supervision target. It is **not** an encoder input, and
-target-side physics features are not fed to the model.
+synart_mech is a research model for **generating elementary reaction events**. Given the molecular state at the start of a step, it proposes bond and electron edits and ranks the resulting candidates. An elementary event is one step in a mechanism, not necessarily an entire reaction reported in an experiment.
 
-The generative model is a **discrete graph-edit policy**. It predicts a sparse
-sequence of bond/electron edits and a COMMIT action; the BE ledger is updated
-only after a complete event is committed.
+The model reads three precomputed molecular views: electrostatic potential (ESP), steric features, and compact orbital features. Multi-head attention and cross-attention combine these views. A bond/electron (BE) matrix tracks the chemical state, supplies edit labels, and constrains candidate actions. **BE is not an encoder input, and target-side physics features are not supplied to the encoder.**
 
-This is a **code-only public release**. It does not include training data,
-personal environments, trained checkpoints, or private run records. The
-included default config is a small CPU starter template, not a recommended
-production training scale.
+This repository provides code, tests, and configuration templates. **Data and trained weights are not included.** The training entry point expects prepared feature files; it does not directly read PDFs, structure images, or raw SMILES.
 
-> **Status:** code release only. No trained weights are published here.
-> Current validation metrics are full-candidate **teacher-forced** diagnostics,
-> not free-generation accuracy, product-yield prediction, or calibrated
-> feasibility. Top-k step/pathway and conservation benchmarks are not yet
-> implemented in this repository.
+## Where to start
 
-## Scope and known exclusions
+| Task | Guide |
+|---|---|
+| Understand inputs, train, and predict | This page |
+| Prepare files and an environment on a cluster | [HPC setup](README_HPC.md), in Chinese |
+| Submit Slurm training, resume, validation, or test jobs | [Multi-GPU guide](README_HPC_MULTI_GPU.md), in Chinese |
+| Inspect the model and batch implementation | [Architecture](ARCHITECTURE.md), [batch training](BATCH_TRAINING.md) |
+| Run tests or a bounded benchmark | [Validation guide](VALIDATION.md) |
 
-This release is a **closed-shell main-group** research prototype. The current
-data and model contract does **not** cover:
+## How it works
 
-- **Transition-metal catalysis or organometallic cycles.** The V1 element scope
-  is H, Li, Be, B, C, N, O, F, Na, Mg, Si, P, S, Cl, K, Ca, Br, I. Transition
-  metals are outside the supported element set.
-- **Pericyclic reactions and concerted cyclic transition states.** The current
-  event interface is not validated for this reaction class.
-- **Photochemical or excited-state reactions.** No photon, excited-state, or
-  electronically nonadiabatic condition is represented.
-- **Complete stereochemical edit generation.** Verified atom-stereo labels can
-  be consumed, but arbitrary new stereochemistry is not generated.
-- **General radical/open-shell reaction networks.** They are not a supported
-  general case in this release.
-- **Quantitative barriers, transition-state geometries, yields, or experimental
-  feasibility without labels.** The repository does not predict these as
-  calibrated quantities.
+![synart_mech architecture](docs/architecture.png)
 
-These are limitations of the current release, not a claim that the architecture
-can never be extended.
+1. Encode source ESP, steric, and orbital features associated with the same atoms. Each view retains its own feature states; some presets share attention-layer weights.
+2. Exchange information through six directed cross-attention channels and propose reaction sites.
+3. Generate a sequence of bond/electron edits. `COMMIT` finishes an event; the external BE executor then checks conservation and structure validity and applies the edits.
+4. Rank candidate events. Single-step prediction returns candidate states; multi-step beam search retains several candidates for further expansion.
 
-## At a glance
+`COMMIT` ends the current event. `STOP` ends the path. Feasibility and STOP predictions require their own supervised labels; ordinary step-prediction training does not establish either capability.
 
-| Area | What is implemented | Boundary |
-|---|---|---|
-| Input | JSONL manifest + NPZ features; atom-map alignment; reuse of precomputed physics | No automatic structure recognition from images or SDF |
-| Elementary events | Site proposal, sparse edit sequence, COMMIT, BE conservation check | No complete stereochemical edit generation |
-| Training | Real batches, padding/masks, atom-count bucketing, gradient accumulation, optional DDP | CUDA multi-GPU DDP is Linux-only |
-| Candidates | Bounded candidates during training with forced gold retention; full candidates for diagnostics | Sampled training candidates cannot replace full validation |
-| Validation and best | Full distributed validation, record-count checks, persistent `best.pt` / `best.json` | Best selection accepts full validation only |
-| Search | Single-step and multi-step beam search | New states require fresh physics features |
-| Conditions | Temperature with missing-value mask, verified atom stereo, extra-condition interface | No implicit room-temperature assumption |
-| Scoring | Independent event ranking; feasibility/STOP heads when labels exist | Experimental feasibility must be supervised and calibrated |
-| Not implemented | Full stereo edits, learned route critic, MCTS, transition-state/barrier prediction | Framework runs do not imply reliable chemistry |
-
-Artificial perturbations are not experimental negatives. Teacher-forced
-accuracy is not free-generation capability. A runnable framework does not by
-itself establish reliable chemical prediction.
-
-## Architecture
-
-```text
-source NPZ features
-  ├─ ESP view ──────┐
-  ├─ steric view ───┼─ directed cross-attention fusion ─ site proposal
-  └─ orbital view ──┘                                  │
-                                                       ├─ sparse edit decoder
-                                                       ├─ event scorer
-                                                       └─ optional feasibility/STOP heads
-
-BE matrix: external state, edit target, conservation ledger
-```
-
-The target-side BE, element identities, atom maps, and verified stereo may be
-used as labels. Target ESP/steric/orbital arrays are not encoder inputs. A
-product from one step may become the source of a later step, so its full
-physics features must be retained in a multi-step dataset.
+The current scope is closed-shell chemistry within the supported main-group element set. General transition-metal catalysis, radical networks, photochemistry, pericyclic chemistry, and complete stereochemical generation have not been validated. Compact orbital features are not NBO interaction energies, and the model does not directly predict transition states, activation barriers, or yields.
 
 ## Installation
 
-Python 3.10–3.12 is recommended. Install PyTorch for the target platform from
-the [official selector](https://pytorch.org/get-started/locally/), then install
-NumPy and RDKit.
+Run the commands from the repository root. Python 3.10 or later is required. Training, evaluation, and prediction also require PyTorch 2.7 or later, below 3.0. Install the appropriate CPU or CUDA build using the [PyTorch installation instructions](https://pytorch.org/get-started/locally/).
+
+Linux or macOS:
 
 ```bash
 python -m venv .venv
-
-# Linux / macOS
 source .venv/bin/activate
+```
 
-# Windows PowerShell
-# .venv\Scripts\Activate.ps1
+Windows PowerShell:
 
-python -m pip install numpy rdkit
-# install the CPU or CUDA PyTorch build appropriate for the machine first
-python -m pip install -e . --no-deps
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
 
+After installing PyTorch, install the project and its chemistry dependency:
+
+```bash
+python -m pip install -e ".[chem]"
 python run.py --help
 ```
 
-Do not copy virtual environments or native libraries across operating systems.
-Existing NPZ training does not require xTB. Generating physics features for new
-states requires an independent xTB executable; see
-[`physics_backend/PROVENANCE.md`](physics_backend/PROVENANCE.md).
+This installs the declared NumPy and RDKit dependencies. Tests additionally require `pytest`. Training from existing NPZ files does not call xTB. An independent xTB executable is needed only when computing features for new states.
 
-## Repository layout
-
-```text
-synart_mech/       model, ledger, data reader, training, evaluation, inference
-physics_backend/   physics-feature bridge and provenance
-configs/           public templates; private overrides use *.local.json
-scripts/           benchmarks, resume tools, Slurm and release utilities
-tests/             functional and isolation tests
-data/              user-supplied data; not published
-runs/              checkpoints, logs and run snapshots; not published
-```
-
-## Configuration
-
-Start from a public template and create a private local config:
-
-```bash
-cp configs/train.json configs/train.local.json
-# GPU example:
-# cp configs/train_full_multi_gpu.json configs/train.local.json
-```
-
-`*.local.json` files are ignored by Git. Relative paths in a training JSON are
-resolved relative to that JSON file. JSON values do not expand `$HOME` or
-`${VAR}`; do not use `~` there.
-
-The most important fields are:
-
-| Field | Meaning |
+| Execution mode | Platform notes |
 |---|---|
-| `train_manifest`, `validation_manifest` | JSONL manifests; NPZ paths are relative to the manifest |
-| `output_dir` | Run directory; use a fresh directory for a new experiment |
-| `size_index_path` | Precomputed atom-count index; leave empty for run-directory fallback |
-| `device`, `precision` | `cpu` / `cuda`; `fp32` or `bf16` |
-| `model_preset`, `model` | Preset name plus explicit overrides |
-| `batch_size`, `accumulation_steps`, `batch_token_budget` | Per-rank microbatch, update accumulation, padded-atom budget |
-| `epochs` | **Total target epochs**, not additional epochs during resume |
-| `validation_limit` | `null` for full validation; zero is invalid |
-| `save_best`, `require_best_on_resume` | Full-validation best policy and resume gate |
-| `learning_rate`, `weight_decay`, `gradient_clip` | Optimization settings locked across resume |
+| CPU or single-GPU CUDA | Code paths are available on Linux and native Windows with platform-specific dependencies |
+| DataLoader workers: `num_workers > 0` | Do not require Gloo; worker processes are separate from DDP |
+| CPU distributed training (DDP) | Requires a PyTorch build with Gloo |
+| Multi-GPU CUDA DDP | Linux / NCCL; native Windows CUDA DDP is not supported by this project |
+| macOS | Use CPU; no MPS workflow is documented here |
+| Slurm scripts | Linux cluster commands, not native PowerShell commands |
 
-## Data contract
+Recreate the environment on each operating system instead of copying a virtual environment or native libraries. These are implementation paths, not a claim that every platform and hardware combination has been tested.
 
-A manifest is JSONL, one object per elementary step:
+## Input data
+
+A JSONL manifest contains one JSON object per elementary step:
 
 ```json
 {"source":"features/source.npz","target":"features/target.npz","sequence_id":"example_mechanism","temperature_kelvin":null}
 ```
 
-`sequence_id` groups steps belonging to one mechanism. Keep the original mapped
-atom identities; do not renumber atom maps merely to rename a model run.
+For example:
 
-Typical NPZ arrays:
+```text
+data/train/
+  training.jsonl
+  features/
+    source.npz
+    target.npz
+```
 
-| Array | Typical shape | Purpose |
+- `source` identifies the starting state's feature file.
+- `target` identifies the labels after this step. Only BE, elements, atom maps, and optional stereo labels are read; target physics features are not used as model inputs.
+- `sequence_id` groups steps from the same mechanism for split checks.
+- `temperature_kelvin` is a temperature in Kelvin, such as `298.15`. Use `null` or omit it when unknown; missing values are not replaced with room temperature.
+
+Feature paths must be **relative paths inside the manifest's directory**. Absolute paths and `../` escapes are rejected. Source and target must have the same atom-map inventory; the loader aligns labels by atom map.
+
+Required and optional source NPZ fields are listed below. `N` includes any explicitly represented hydrogen atoms. `L` is the number of feature points per atom and may differ between modalities.
+
+| Field | Shape | Requirement |
 |---|---|---|
-| `be` | N × N | external state and edit labels |
-| `atomic_numbers`, `atom_maps`, `atom_stereo` | N | elements, identity alignment, known stereo |
-| `steric` | N × 64 × 5 | local direction, distance and occupation summary |
-| `esp` | N × 32 × 5 | local point, potential and weight |
-| `orbital` | N × 16 × 8 | local s/p, energy and occupation summary |
-| `frames`, `frame_quality`, `geometry_mask` | N × 3 × 3 / N / N | local geometry and missingness |
-| modality token masks | N × tokens | valid tokens; token count may vary |
-| `atom_stereo_verified_mask` | N, optional | only verified stereo is trusted |
+| `be` | `N × N` | Required; bond/electron state |
+| `coordinates` | `N × 3` | Required; atomic coordinates |
+| `atomic_numbers`, `atom_maps`, `atom_stereo`, `component_id` | Each `N` | Required integer arrays |
+| `steric`, `esp` | Each `N × L × 5` | Required; their token counts may differ |
+| `orbital` | `N × L × 8` | Required compact orbital features |
+| `steric_mask`, `esp_mask`, `orbital_mask` | Corresponding `N × L` | Required; mark valid feature points rather than padding |
+| `frames`, `frame_quality`, `geometry_mask` | `N × 3 × 3`, `N`, `N` | Optional; missing geometry is treated as unknown |
+| `atom_stereo_verified_mask` | `N` | Optional; unverified stereo is not treated as known input |
+| `orbital_direction_mask`, `modality_mask` | Orbital `N × L`, `N × 3` | Optional; defaults are supplied by the loader |
 
-Missing temperature is `null`; do not silently replace it with room temperature.
-Unreported, unattempted, or artificially perturbed reactions are not automatic
-experimental negatives.
+Token counts are not fixed at 64, 32, and 16. Arrays must be numeric or boolean and finite; object arrays are not accepted. A target NPZ needs at least `be`, `atomic_numbers`, and `atom_maps`. Keep the full features if that target will be a source in a later step.
 
-Audit a manifest without recomputing features:
+Check the first 100 records without recomputing features; omit `--limit 100` to audit the whole manifest:
 
 ```bash
 python run.py audit --manifest data/train/training.jsonl --limit 100 --output runs/audit.json
 ```
 
-The audit does not silently drop difficult records. Unsupported electronic
-states, event lengths, or atom counts must be investigated and documented.
+Reading source stereo labels does not imply complete stereo generation: the current inference executor marks generated stereo as unknown after changing BE. Artificially corrupted candidates are also not experimental failures and cannot establish experimental feasibility.
 
-## Training
+## Configure and train from scratch
 
-```bash
-python run.py train --config configs/train.local.json
-```
+Create a local configuration from a template.
 
-CUDA multi-GPU example; the GPU count is supplied by the operator:
+Linux / macOS:
 
 ```bash
-export GPU_COUNT=2  # example only
-python -m torch.distributed.run --standalone --nnodes=1 \
-  --nproc-per-node "$GPU_COUNT" run.py train --config configs/train.local.json
+cp configs/train.json configs/train.local.json
 ```
 
-Only rank 0 writes logs and checkpoints. Tail carrier batches use zero weight so
-real samples are not double-counted. Slurm resource requests, process count and
-CPU threads must agree; see [`README_HPC_MULTI_GPU.md`](README_HPC_MULTI_GPU.md).
+Windows PowerShell:
 
-Inspect the resolved model size:
+```powershell
+Copy-Item configs/train.json configs/train.local.json
+```
+
+The CPU template uses `small`, one epoch, and batch size 1. For a new GPU experiment, copy `configs/train_full_multi_gpu.json` instead: its defaults are `scaled`, CUDA, FP32, and batch size 4 per GPU. Both are starter templates; set your own data and output paths.
+
+| Setting | Fields and meaning |
+|---|---|
+| Data | `train_manifest`, `validation_manifest` |
+| Outputs | `output_dir`; use a new directory for a new experiment. `size_index_path` selects the atom-count index; leaving it empty uses the run directory |
+| Device | `device`: `cpu` or `cuda`; `precision`: `fp32` or `bf16`. GPUs without BF16 support must use FP32 |
+| Model | `model_preset`; explicit entries in `model` override the preset |
+| Batch size | `batch_size` is a per-process upper bound. `batch_token_budget` bounds batch size times the batch's maximum atom count; `0` disables that budget |
+| Accumulation | `accumulation_steps` batches per optimizer update |
+| CPU and loading | `cpu_threads` and `num_workers` are per training process; account for all GPU processes when allocating CPUs |
+| Training length | `epochs` is the total target. Use `max_records: 0` and `max_steps: 0` for unrestricted full-data training |
+| Input limits | `max_atoms`, `model.max_event_edits`; exceeding them raises an error instead of silently dropping records |
+| Validation | `validation_limit: null` means full validation. `evaluation_batch_size` is separate from training batch size. `save_best: true` enables best-checkpoint selection |
+
+Paths in a training JSON are relative to that JSON's directory. NPZ paths are relative to the manifest. Command-line paths are relative to the working directory. JSON paths do not expand `$HOME`, `${VAR}`, or `~`.
+
+Recorded preset estimates are approximately 3.17M parameters for `small`, 14.15M for `scaled`, and 23.11M for `v03_large`. `flower_scale` has the same settings as `v03_large` and remains available for existing configurations. Inspect the actual count after applying overrides:
 
 ```bash
 python run.py parameters --config configs/train.local.json
+python run.py train --config configs/train.local.json
 ```
 
-Preset definitions live in `synart_mech/model_presets.json`. A `v03_large`
-preset is available for larger experiments, but this public code release does
-not include its trained weights.
+The second command starts training. For one GPU, set `device` to `cuda`; for Linux multi-GPU launches, use the [multi-GPU guide](README_HPC_MULTI_GPU.md). Single-process training does not initialize DDP.
 
-## Resume and best checkpoints
+Training may sample candidate edits while retaining all gold edits. This does not subsample training records. Evaluation uses the complete candidate set; if it runs out of GPU memory on large molecules, reduce `evaluation_batch_size` separately.
 
-Do **not** use a new public template to resume an existing run. Derive a resume
-config from that run's `config.snapshot.json`:
+## Training outputs
+
+| File | Purpose |
+|---|---|
+| `config.snapshot.json` | Resolved run configuration; the starting point for resume |
+| `last.pt` | Latest saved model, optimizer, and progress for continuation |
+| `metrics.jsonl` | Training statistics at parameter updates |
+| `validation.jsonl` | Validation results after completed epochs |
+| `best.pt`, `best.json` | Validation-selected weights and their metadata; keep both |
+| `result.json` | End-of-process status; check `completed_requested_epochs` for completion |
+
+After each complete epoch, training saves `last.pt`, then all ranks share the validation records. **The next training epoch waits for validation to finish.** If a job stops during validation, resuming does not automatically rerun that missed validation; evaluate the saved checkpoint separately first.
+
+Best selection first maximizes `center_recall_at_k`, then breaks ties with `teacher_forced_token_accuracy`, then with lower `mean_loss`. It does not simply select the lowest loss.
+
+## Standalone validation and test
+
+These examples use `runs/example`. Include `--all` for a full evaluation: without it, the command defaults to the first 100 records. The default device is CPU; request CUDA explicitly when needed.
 
 ```bash
-export RUN_DIR='runs/example'
-export TOTAL_EPOCHS=2  # example; must exceed the checkpoint's saved epoch
-
-python scripts/prepare_resume_config.py \
-  --source "$RUN_DIR/config.snapshot.json" \
-  --output "$RUN_DIR/resume.local.json" \
-  --epochs "$TOTAL_EPOCHS"
-
-python run.py train \
-  --config "$RUN_DIR/resume.local.json" \
-  --resume "$RUN_DIR/last.pt"
+python run.py evaluate --checkpoint runs/example/last.pt --manifest data/val/training_clean.jsonl --all --split validation --device cuda --batch-size 1 --max-atoms 256 --center-top-k 32 --select-best-dir runs/example --output runs/example/validation_full.json
 ```
 
-The helper sets full validation, evaluation batch size, and the best-baseline
-gate without changing the model, learning rate, batch, or data. Establish a
-full-validation best baseline before enabling `require_best_on_resume`.
+Match `--max-atoms` and `--center-top-k` to the experiment's validation settings. Best selection requires full validation, an epoch-boundary checkpoint, and matching dataset identity and evaluation settings. Omit `--select-best-dir` when inspecting a partial-epoch checkpoint. Check for `full_dataset: true`, equal `evaluated_records` and `dataset_records`, and `candidate_mode: "full"` in the report.
 
-`last.pt` is the latest training state; `best.pt` is the evaluation-selected
-checkpoint. Resume requires the same world size and locked model/data/optimizer
-settings. `weights-only` also requires the same world size in the current
-implementation.
-
-A CPU-only read-only preflight can check schema, optimizer, progress, RNG,
-manifest identity and best metadata before starting a job:
+Once model selection is complete, evaluate the independent test set without selecting another checkpoint:
 
 ```bash
-python scripts/preflight_resume.py \
-  --checkpoint "$RUN_DIR/last.pt" \
-  --config "$RUN_DIR/resume.local.json" \
-  --world-size 4 \
-  --expect-epoch 3 \
-  --stage resume \
-  --output "$RUN_DIR/preflight_resume.json"
+python run.py evaluate --checkpoint runs/example/best.pt --manifest data/test/training_clean.jsonl --all --split test --device cuda --batch-size 1 --max-atoms 256 --center-top-k 32 --output runs/example/test_full.json
 ```
 
-Passing preflight does not prove NCCL, CUDA kernels, or every NPZ file is valid.
+The template's `test_manifest` field records a path only; training does not automatically run test. Supply `--manifest` explicitly.
 
-## Full validation, best selection, and test
+These are **teacher-forced diagnostics**: the model predicts the next edit given the correct previous edits. Edit-token accuracy is not complete-product accuracy, and center recall is not mechanism accuracy. The repository does not yet implement product/pathway Top-k benchmarks matching the FlowER paper.
+
+## Resume an existing run
+
+Use the run's own `config.snapshot.json`, not a fresh public template. Preserve the working environment and original data. For example, raise the total target to four epochs:
 
 ```bash
-python run.py evaluate --checkpoint runs/example/last.pt \
-  --manifest data/val/training_clean.jsonl --all --split validation \
-  --batch-size 1 --select-best-dir runs/example \
-  --output runs/example/validation_full.json
-
-python run.py evaluate --checkpoint runs/example/best.pt \
-  --manifest data/test/training_clean.jsonl --all --split test \
-  --batch-size 1 --output runs/example/test_full.json
+python scripts/prepare_resume_config.py --source runs/example/config.snapshot.json --output runs/example/resume.local.json --epochs 4
 ```
 
-Add `--device cuda` for GPU evaluation, or `--distributed` under torchrun for
-multi-rank evaluation. Set `--max-atoms` to the actual data bound.
+Four is an example total, not four additional epochs, and must exceed the source configuration's previous total target. Keep the output beside the snapshot so relative paths retain their meaning. The helper refuses to overwrite an existing output.
 
-Best selection accepts **full validation only**. The lexicographic policy is:
+The helper enables a requirement for an existing full-validation best checkpoint. If `best.pt` and `best.json` are absent, first run full validation with best selection on a checkpoint from a completed epoch that is no longer being written. Then run the resume preflight and continuation steps described in the [multi-GPU guide](README_HPC_MULTI_GPU.md).
 
-```text
-center recall@k (max)
-→ teacher-forced token accuracy (max)
-→ mean loss (min)
-```
-
-Validation manifest hash and evaluation signature must match. Test never selects
-or tunes a model. Full canonical candidates can cost more memory than sampled
-training; benchmark it on the target data.
-
-The reported `center_recall_at_k`, `teacher_forced_token_accuracy`, and
-`mean_loss` are teacher-forced diagnostics. They are not FlowER-style top-k step
-accuracy, top-k pathway accuracy, or conservation under free generation.
-
-## Prediction and physics backend
+For a checkpoint trained with one process:
 
 ```bash
-python run.py predict --checkpoint runs/example/best.pt \
-  --source data/example/source.npz --beam-width 5 --steps 1 \
-  --output runs/example/candidates.json
+python run.py train --config runs/example/resume.local.json --resume runs/example/last.pt
 ```
 
-Single-step prediction receives only the source state. Without a trained
-checkpoint, candidates are not evidence of predictive skill. Ranking is relative
-to an empty event on the same source; cross-source scale and route-length
-calibration are not claimed. Feasibility and STOP are enabled only when the
-checkpoint was trained with the corresponding labels.
+Multi-GPU checkpoints require the original process count. Changing GPU count on resume is not supported, including with `--weights-only`. Model structure, training manifest, batch, accumulation, precision, and other locked settings must match. Directory names such as v0.3 or v0.4 do not establish compatibility; the loader checks the checkpoint's internal format and model structure.
 
-Multi-step generation needs fresh ESP/orbital features for new states and a
-working xTB backend:
+## Generate candidate reactions
+
+With trained weights and a source NPZ, run a single-step prediction:
 
 ```bash
-python run.py predict --checkpoint runs/example/best.pt \
-  --source data/example/source.npz --steps 4 \
-  --feature-command-json configs/backend.json \
-  --physics-settings-json configs/physics.json \
-  --cache-dir .cache/physics --output runs/example/routes.json
+python run.py predict --checkpoint runs/example/best.pt --source data/example/source.npz --device cuda --steps 1 --beam-width 5 --output runs/example/candidates.json
 ```
 
-Set `XTB_EXECUTABLE` or put `xtb` on `PATH`. The physics bridge supports only
-its documented closed-shell/stereo scope and checks BE round-trip consistency.
-Independent fragment conformers are not a reactant collision pose. Change the
-physics method, version, or conformer policy only with a new cache identity.
-Experimental temperature is not xTB electronic smearing temperature.
+`--beam-width` controls how many candidates are retained. `--max-edits` defaults to 12 and is capped by the checkpoint's `max_event_edits`; set it explicitly for longer events. Add `--temperature-k 298.15` when reaction temperature is known, or omit it when unknown.
 
-## Platform scope
+Output includes candidate BE states, edit lists, model log probabilities, and ranking scores. A ranking score compares candidates; it is not an experimental success probability. Feasibility or STOP is enabled only when the checkpoint records training with both corresponding label classes. Feasibility scores remain uncalibrated.
 
-| Entry point | Linux | Native Windows |
-|---|---|---|
-| Python CPU / single-GPU CUDA training, evaluation, inference | supported code path | supported code path with local dependencies |
-| CPU multiprocessing | requires PyTorch Gloo | requires PyTorch Gloo; verify locally |
-| CUDA multi-GPU DDP | NCCL; verify on the actual cluster | explicitly unsupported; use Linux |
-| Bash / Slurm submission | for configured Slurm clusters | not a native Windows entry point |
+Multi-step search needs physics features for each new state. It cannot reuse the preceding state's features or use a reference answer's features. Once xTB is configured, run from the repository root:
 
-This table describes implementation scope, not a claim that every platform has
-been validated. PyTorch documents Windows distributed support as experimental
-and does not provide NCCL. Single-process runs do not initialize a distributed
-backend.
+```bash
+python run.py predict --checkpoint runs/example/best.pt --source data/example/source.npz --device cuda --steps 4 --feature-command-json configs/backend.json --physics-settings-json configs/physics.json --cache-dir .cache/physics --output runs/example/routes.json
+```
 
-## Privacy and release checklist
+This computes and caches features as needed. `configs/backend.json` specifies the backend command; its `python` must resolve to the intended environment, and its relative paths use the working directory. `configs/physics.json` controls threads, point counts, xTB timeouts, and related settings. Put xTB on `PATH` or set `XTB_EXECUTABLE`.
 
-Never commit real paths, account names, quotas, run snapshots, logs,
-checkpoints, data, or environments. The public templates only show configuration
-shape.
+The supplied backend uses one conformer per disconnected fragment, no additional geometry optimization, and a GFN2-xTB single-point calculation. Independent fragment conformers do not represent a reactant encounter geometry. The bridge currently rejects reconstruction of states with nonzero stereo labels. Experimental temperature and xTB electronic smearing temperature are separate settings. See [backend provenance and limitations](physics_backend/PROVENANCE.md).
 
-Before publishing:
+## Publishing and attribution
+
+Keep actual paths, accounts, and run settings in `*.local.json`, ignored run directories, or outside the project. Before publishing:
 
 ```bash
 python scripts/check_public.py
 python scripts/export_public.py --dry-run
 ```
 
-The export helper writes a checked public tree outside the source directory. It
-does not copy `.git` history. A checker cannot protect against a browser
-drag-and-drop upload of an entire private folder; inspect the upload set
-manually. If credentials were ever committed, revoke and rotate them; deleting
-the current file is not sufficient.
+These tools do not inspect Git history or the contents of private datasets. The current export allowlist omits `README.zh-CN.md` and `docs/`; review the export and include the Chinese guide and architecture image separately before publishing a complete package. Retain license and provenance files.
 
-## Attribution and citation
+The BE representation and mechanism-generation problem framing are informed by [FlowER](https://github.com/FongMunHong/FlowER). This implementation uses discrete graph-edit generation, not FlowER's continuous electron-flow-matching objective. Related work:
 
-The bond/electron representation convention and the general mechanism-generation
-framing are informed by FlowER (FongMunHong/FlowER, MIT). This repository is an
-independent implementation; no FlowER code, weights, or training objective is
-included. The upstream license and attribution are retained in:
+> Joung et al. *Electron flow matching for generative reaction mechanism prediction*. Nature 645, 115–123 (2025). [DOI: 10.1038/s41586-025-09426-9](https://doi.org/10.1038/s41586-025-09426-9).
 
-```text
-physics_backend/upstream_notices/FlowER-LICENSE
-physics_backend/upstream_notices/NOTICE.md
-physics_backend/PROVENANCE.md
-```
-
-The four files under `physics_backend/` are reused from the author's prior
-Synart preprocessing project; they are not newly written quantum chemistry and
-are not part of the neural architecture. Keep their provenance and upstream
-notices when redistributing.
-
-Related work:
-
-```text
-Joung, J. F.; Fong, M. H.; Casetti, N.; Liles, J. P.;
-Dassanayake, N. S.; Coley, C. W.
-Electron flow matching for generative reaction mechanism prediction.
-Nature 645, 115–123 (2025).
-https://doi.org/10.1038/s41586-025-09426-9
-```
-
-## License
-
-Code in this repository is released under the MIT License; see
-[`LICENSE`](LICENSE). The MIT grant does not cover training data, NPZ features,
-or checkpoints, which are not redistributed here. Third-party notices and
-provenance files must be retained.
-
-## Contact
-
-Open an issue on this repository for code questions. Do not post private HPC
-paths, credentials, datasets, or checkpoints in issues.
+Code is released under the [MIT License](LICENSE). Reused physics utilities and third-party attribution are documented in [PROVENANCE.md](physics_backend/PROVENANCE.md) and [NOTICE.md](physics_backend/upstream_notices/NOTICE.md). Data, NPZ features, and checkpoints are not distributed here; their permissions must be established separately.

@@ -1,266 +1,257 @@
-[English](README.md) | **简体中文**
-
 # synart_mech
 
-基于 ESP、steric、orbital 三种物理描述的基元反应事件生成研究原型。三种描述分别采用多头自注意力，再通过六条有向交叉注意力通道融合。BE 仅作为外部成键/电子账本、候选边界和监督标签，不进入编码器；目标产物的三模态特征也不进入编码器。
+[English](README.md) | **简体中文**
 
-生成模型是**离散图编辑策略**：它预测稀疏的键/电子编辑序列和 COMMIT 动作，完整事件提交后才更新 BE 账本。
+synart_mech 用于研究**基元反应的生成预测**：给定一个反应步骤开始时的分子状态，预测这一小步会发生哪些成键、断键和电子变化，并对候选结果排序。这里的一步是机理中的一个基元事件，不一定等于实验记录中的一整条反应。
 
-本仓库提供源代码、测试和通用配置模板，不附带训练数据、个人环境、训练 checkpoint 或私人运行记录。公开默认配置是 **small / CPU / 1 epoch / batch size 1** 的入门模板，不代表推荐的生产训练规模，也不能直接用于恢复其他实验。GPU 模板同样只是示例；资源需求应在自己的数据上测量。
+模型读取三种预先计算的分子特征：静电势（ESP）、位阻（steric）和轨道摘要（orbital）。它们通过多头注意力和交叉注意力交换信息。BE 矩阵记录键与电子的状态，用来生成合法候选、提供训练标签和检查编辑结果，**不作为编码器输入**。训练时也不会把目标产物的三种物理特征送入编码器。
 
-- [架构与科学限制](ARCHITECTURE.md)
-- [批训练、掩码、候选及恢复规则](BATCH_TRAINING.md)
-- [Slurm 多 GPU 操作指南](README_HPC_MULTI_GPU.md)
-- [验证命令与验收范围](VALIDATION.md)
-- [相关工作及数据来源引用](PRIOR_ART.md)
+本仓库发布代码、测试和配置模板，**不附带数据或训练好的权重**。使用前需要准备符合下面格式的特征文件；这里的训练入口不直接读取 PDF、结构图片或原始 SMILES。
 
-## 适用范围与已知排除
+## 从哪里开始
 
-当前版本是 **闭壳层主族元素** 的研究原型。当前数据与模型契约**不覆盖**：
-
-- **过渡金属催化或有机金属循环。** V1 元素范围是 H、Li、Be、B、C、N、O、F、Na、Mg、Si、P、S、Cl、K、Ca、Br、I，过渡金属不在支持范围内。
-- **周环反应和协同环状过渡态。** 当前事件接口没有针对该类反应做验证。
-- **光化学或激发态反应。** 当前没有光子、激发态或非绝热电子态条件。
-- **完整的立体化学编辑生成。** 可以读取经过核验的原子 stereo 标签，但不会生成任意的新立体化学。
-- **一般自由基/开壳层反应网络。** 当前版本不将其作为通用支持范围。
-- **定量势垒、过渡态几何、产率，或没有标签的实验可行性。** 这些都不是本仓库已校准的预测量。
-
-这些是当前版本的限制，不表示架构永远无法扩展。
-
-## 能力与边界
-
-| 能力 | 实现与边界 |
+| 你的目的 | 阅读位置 |
 |---|---|
-| 输入 | JSONL + NPZ；按 atom map 对齐标签；复用已有物理特征 |
-| 基元事件 | 位点提议、稀疏编辑序列、COMMIT；完整事件提交后检查 BE 守恒 |
-| 训练 | 真正 batch、padding/mask、原子数分桶、梯度累积、可选 DDP |
-| 候选 | 训练可用有界候选并强制保留 gold；正式诊断使用完整候选 |
-| 验证与 best | 全量分布式验证、记录数核对、持久化 best.pt / best.json |
-| 搜索 | 单步及多步 beam；新状态需重新取得物理特征 |
-| 条件 | 温度及缺失 mask、经核验的原子 stereo、额外条件接口 |
-| 评分 | 独立 ranking；实验可行性须有真实成功/失败监督及校准 |
-| 尚未实现 | 完整立体编辑生成、learned route critic、MCTS、TS/势垒预测 |
+| 了解输入、训练和预测命令 | 本页 |
+| 上传到超算，准备环境和文件 | [超算部署指南](README_HPC.md) |
+| 用 Slurm 提交多 GPU 训练、续训、验证和测试 | [多 GPU 操作指南](README_HPC_MULTI_GPU.md) |
+| 查看模型细节 | [架构说明](ARCHITECTURE.md)、[批训练说明](BATCH_TRAINING.md) |
+| 运行测试或小规模测速 | [验证说明](VALIDATION.md) |
 
-人工扰动候选不是实验阴性；teacher-forced 准确率不是自由生成能力。框架能运行也不等于已经具备可靠化学预测能力。相关来源与许可必须保留，不能因重命名模型而删除数据归属。
+## 模型怎样工作
 
-## 安装与目录
+![synart_mech 架构图](docs/architecture.png)
 
-建议使用 Python 3.10–3.12，并按目标系统安装 PyTorch、NumPy 和 RDKit。GPU 发行包应按 [PyTorch 安装说明](https://pytorch.org/get-started/locally/) 选择。已有 NPZ 的训练不需要 xTB；新状态物理计算另需系统可用的 xTB。
+1. 读取当前状态的 ESP、位阻和轨道特征，并按原子对应关系组织输入。不同模态分别保留自己的特征；部分预设会共享注意力层的权重。
+2. 用三种模态之间的六个方向的交叉注意力融合信息，预测可能发生反应的位置。
+3. 逐项生成键或电子的修改。`COMMIT` 表示这一组修改已经完成，程序随后更新 BE 并检查守恒与结构是否合法。
+4. 对多个候选事件打分。单步预测返回候选状态；多步 beam search 则保留若干候选继续展开。
+
+`COMMIT` 是“结束当前事件”，`STOP` 是“结束整条路径”，两者不同。可行性和 STOP 的预测需要相应标签训练；它们不会因为训练了普通反应记录就自动获得可靠含义。
+
+当前重点是闭壳层、已支持主族元素组成的体系。通用的过渡金属催化、自由基网络、光化学、周环反应及完整立体化学生成尚不在已验证范围内。轨道摘要不是 NBO 相互作用能；模型也不直接给出过渡态、活化势垒或产率。
+
+## 安装
+
+先进入项目根目录。项目要求 Python 3.10 或以上；训练、评估和预测还需要 PyTorch 2.7 或以上、低于 3.0 的版本。请根据机器安装相应的 CPU 或 CUDA 版 PyTorch，参见 [PyTorch 安装页面](https://pytorch.org/get-started/locally/)。
+
+Linux 或 macOS：
 
 ```bash
 python -m venv .venv
-# Linux/macOS
 source .venv/bin/activate
-# Windows PowerShell：.venv\Scripts\Activate.ps1
-python -m pip install numpy rdkit
-# 根据目标系统先安装适合 CPU/CUDA 的 PyTorch，再安装项目
-python -m pip install -e . --no-deps
+```
+
+Windows PowerShell：
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
+安装好 PyTorch 后，安装项目及 RDKit：
+
+```bash
+python -m pip install -e ".[chem]"
 python run.py --help
 ```
 
-不要在不同操作系统之间直接复制虚拟环境或动态库。macOS 可先选择 CPU；没有发布 MPS 兼容性或跨系统性能保证。
+这个命令会安装项目声明的 NumPy 和 RDKit 依赖。测试另外需要 `pytest`。已有 NPZ 数据的训练不调用 xTB；只有为新状态计算物理特征时才需要单独安装 xTB。
 
-```text
-synart_mech/       模型、账本、数据读取、训练、评估及推理
-physics_backend/  物理特征后端及其来源说明
-configs/          通用配置模板；个人配置使用 *.local.json
-scripts/          有界 benchmark、恢复工具、Slurm 与发布工具
-tests/            功能和隔离测试
-data/             自备数据，不公开
-runs/             checkpoint、日志与运行快照，不公开
-```
+| 使用方式 | 平台说明 |
+|---|---|
+| CPU、单 GPU CUDA | Linux 和原生 Windows 都有对应代码路径，需安装各自平台的依赖 |
+| 数据加载多进程：`num_workers > 0` | 不需要 Gloo；它与 DDP 是两回事 |
+| CPU 多进程分布式训练（DDP） | 需要当前 PyTorch 安装提供 Gloo |
+| 多 GPU CUDA DDP | 本项目使用 Linux / NCCL；不支持原生 Windows CUDA DDP |
+| macOS | 使用 CPU；本文不提供 MPS 运行方案 |
+| Slurm 脚本 | 在 Linux 集群运行，不是 Windows PowerShell 命令 |
 
-## Windows / Linux 运行范围
+跨系统部署时重新安装环境，不要直接复制虚拟环境、DLL 或动态库。上表说明代码提供的入口，不代表所有平台和硬件组合都已实测。
 
-| 入口 | Linux | 原生 Windows |
-|---|---|---|
-| Python CPU、单 GPU CUDA 训练/评估/推理 | 提供对应代码路径 | 提供对应代码路径，须安装本机依赖 |
-| CPU 多进程 | 需要 PyTorch Gloo | 需要 PyTorch Gloo，须在实际环境验证 |
-| CUDA 多 GPU DDP | 默认 NCCL，须在实际集群验证 | 本项目明确拒绝；使用 Linux |
-| Bash / Slurm 提交 | 适用于已配置 Slurm 的集群 | 不作为原生 Windows 入口 |
+## 准备输入数据
 
-这张表说明实现范围，并不表示已在各平台完成运行验证。[PyTorch 分布式支持说明](https://docs.pytorch.org/docs/stable/distributed.html)将 Windows 分布式标为试验支持，且不提供 NCCL。单进程不需要初始化分布式后端。`.gitattributes` 固定代码和 Shell 文件的 LF 换行；已有训练 manifest 与 checkpoint 不属于代码换行转换范围，迁移时必须保持原始字节。
-
-## 配置位置：先创建个人配置
-
-```bash
-cp configs/train.json configs/train.local.json
-# GPU 新实验可改用 GPU 模板：
-# cp configs/train_full_multi_gpu.json configs/train.local.json
-```
-
-Windows PowerShell 使用 `Copy-Item`。`*.local.json` 被忽略，不应加入 Git。下面的路径、数量和 epoch 都是公开示例，必须按自己的数据和资源修改。
-
-| 内容 | 在哪里修改 | 写法与含义 |
-|---|---|---|
-| 训练数据 | JSON 的 `train_manifest` | 例如 `../data/train/training.jsonl` |
-| 验证数据 | JSON 的 `validation_manifest` | 例如 `../data/val/training_clean.jsonl`；不用时为 `null` |
-| 测试数据 | evaluate 的 `--manifest` / Slurm 提交的 `--manifest` | 独立测试集，不加入训练循环或 best 选择；模板 `test_manifest` 只是记录位置，提交 test 仍须显式传 `--manifest` |
-| 输出目录 | JSON 的 `output_dir` | 例如 `../runs/example`；新实验使用新目录 |
-| 原子数索引 | JSON 的 `size_index_path` | 留空采用运行目录中的索引；指定时随数据版本更新 |
-| 设备与精度 | JSON 的 `device`、`precision` | CPU 用 `cpu` / `fp32`；CUDA 按硬件能力选择 |
-| 模型规模 | JSON 的 `model_preset`、`model` | `small`、`scaled`、`v03_large`、`flower_scale`；显式 model 字段覆盖 preset |
-| GPU 数 | torchrun 的 `--nproc-per-node`；Slurm 提交的 `--gpus` | 每张 GPU 一个进程；不写入设备型号或个人配额 |
-| Slurm CPU 配额 | 提交工具的 `--cpus` | 节点总 CPU 数；不是每 rank 数量 |
-| 数据加载和计算线程 | JSON 的 `num_workers`、`cpu_threads` | 每 rank 设置；多 GPU 总消耗随进程数增加 |
-| 预取 | JSON 的 `pin_memory`、`prefetch_factor`、`persistent_workers` | `num_workers=0` 时不使用 worker 预取 |
-| batch 与累积 | JSON 的 `batch_size`、`accumulation_steps`、`batch_token_budget` | 每 rank microbatch、更新累积、padding 原子预算；不等于显存硬限额 |
-| epoch | JSON 的 `epochs` | **总目标 epoch**，resume 时不是额外增加的数量 |
-| scratch / resume | train 是否带 `--resume`；Slurm 的 `--mode` | scratch 新建实验；resume 必须提供兼容 checkpoint |
-| checkpoint 路径 | train 的 `--resume`；evaluate/predict 的 `--checkpoint` | CLI 路径相对于当前工作目录；普通续训用 `last.pt` |
-| 全量验证 | JSON 的 `validation_limit: null`；evaluate 的 `--all` | 不写死数据条数；`0` 不是全量 |
-| best 选择 | JSON 的 `save_best`、`require_best_on_resume` | 仅完整 validation；best.pt 与 best.json 成对保存 |
-| 集群专属配置 | 提交工具的 `--partition`、`--account`、`--qos`、`--time`、`--memory` | 在本地命令或私人脚本中填写；不要提交自己的账号和队列信息 |
-
-**路径规则：**训练 JSON 中的相对路径以该 JSON 所在目录为基准；manifest 内的 NPZ 路径以 manifest 所在目录为基准。JSON 不展开 `$HOME` 或 `${VAR}`；为避免入口差异，也不要使用 `~`，必须填真正的相对路径或自己环境中的绝对路径。Shell 命令中的环境变量则由 Shell 展开。
-
-## 数据输入
-
-```text
-data/train/training.jsonl
-data/train/features/source.npz
-data/train/features/target.npz
-```
-
-manifest 一行的公开示例：
+每个 JSONL 文件包含多条记录，一行是一条 JSON。例如：
 
 ```json
 {"source":"features/source.npz","target":"features/target.npz","sequence_id":"example_mechanism","temperature_kelvin":null}
 ```
 
-保留原子映射和数据来源，不需要为了模型改名更改特征哈希。target 仅读取 BE、元素、atom map 和可选 stereo 标签；不解压其物理模态作为网络输入。某个产物在后续步骤成为 source 时仍需其完整特征，不能删除整套物理文件。
+与它对应的目录可以是：
 
-| 数组 | 典型形状 | 用途 |
+```text
+data/train/
+  training.jsonl
+  features/
+    source.npz
+    target.npz
+```
+
+- `source`：当前状态的特征文件。
+- `target`：这一基元步骤完成后的标签文件。读取器只取 BE、元素、原子映射和可选手性标签，不加载目标物理特征参与训练。
+- `sequence_id`：同一机理的步骤使用同一标识，便于检查数据划分。
+- `temperature_kelvin`：开尔文温度，例如 `298.15`；未知写 `null`，也可以省略。程序不会自动补成室温。
+
+`source` 和 `target` 必须是 **JSONL 所在目录内部的相对路径**。不能写绝对路径，也不能用 `../` 指向目录外。源和目标必须保留相同的原子映射集合，程序按映射对齐原子。
+
+源 NPZ 的主要字段如下，`N` 是文件中的原子数，包含文件已显式表示的氢；`L` 是每个原子的特征点数：
+
+| 字段 | 形状 | 要求 |
 |---|---|---|
-| `be` | N × N | 外部状态及编辑标签 |
-| `atomic_numbers` / `atom_maps` / `atom_stereo` | N | 元素、身份对齐、已知手性；map 编号不嵌入网络 |
-| `steric` | N × 64 × 5 | 局部方向、距离、占据摘要 |
-| `esp` | N × 32 × 5 | 局部点位、电势和权重 |
-| `orbital` | N × 16 × 8 | 局部 s/p、能量、占据等摘要 |
-| `frames` / `frame_quality` / `geometry_mask` | N × 3 × 3 / N / N | 局部几何及缺失状态 |
-| 模态 token masks | N × token 数 | 有效 token；token 数允许变化 |
-| `atom_stereo_verified_mask` | N，可选 | 可靠核验的 stereo 才进入模型 |
+| `be` | `N × N` | 必填；键与电子状态 |
+| `coordinates` | `N × 3` | 必填；原子坐标 |
+| `atomic_numbers`, `atom_maps`, `atom_stereo`, `component_id` | 各为 `N` | 必填；整数数组 |
+| `steric`, `esp` | 各为 `N × L × 5` | 必填；两者的 `L` 可以不同 |
+| `orbital` | `N × L × 8` | 必填；轨道摘要 |
+| `steric_mask`, `esp_mask`, `orbital_mask` | 对应的 `N × L` | 必填；标记有效特征点，不能把补齐位置算成真实输入 |
+| `frames`, `frame_quality`, `geometry_mask` | `N × 3 × 3`, `N`, `N` | 可选；缺失时按几何信息未知处理 |
+| `atom_stereo_verified_mask` | `N` | 可选；未核验的手性信息不作为已知输入 |
+| `orbital_direction_mask`, `modality_mask` | 轨道的 `N × L`, `N × 3` | 可选；读取器提供缺省掩码 |
 
-旧 CIP 可能受 atom map 编号影响；没有核验的标签按未知处理，不要把 mask 直接全设 true。温度缺失填 JSON `null`，不默认补成室温。真实实验失败必须带可追溯来源；未报道、未尝试和人工扰动均不能自动充当阴性。
+特征点数并非固定为 64、32、16。数组须为数值或布尔类型，不能含 NaN、无穷大或 Python 对象。目标 NPZ 最少需要 `be`、`atomic_numbers`、`atom_maps`。如果某个目标会在下一步成为源状态，仍应保留它完整的物理特征文件。
+
+先检查前 100 条；去掉 `--limit 100` 才会检查整份清单。这个检查读取已有文件，不重新计算特征：
 
 ```bash
 python run.py audit --manifest data/train/training.jsonl --limit 100 --output runs/audit.json
 ```
 
-审计不重算特征，也不静默删除困难记录；超出支持的电子态、事件长度或原子上限时应核实数据和配置。
+源手性标签的可读取性不等于完整立体生成能力：当前推理在改变 BE 后会把生成状态的手性标成未知。人工改坏的候选也不是实验失败数据，不能直接用于宣称实验可行性。
 
-## 从头训练
+## 配置和从头训练
 
-编辑 `configs/train.local.json` 后：
+先复制模板，不要直接把别人的运行配置当作自己的配置。
 
-```bash
-python run.py train --config configs/train.local.json
-```
-
-CUDA 多 GPU 示例使用自己设置的进程数：
+Linux / macOS：
 
 ```bash
-export GPU_COUNT=2  # 仅示例；替换为实际申请的 GPU 数
-python -m torch.distributed.run --standalone --nnodes=1 \
-  --nproc-per-node "$GPU_COUNT" run.py train --config configs/train.local.json
+cp configs/train.json configs/train.local.json
 ```
 
-单进程不包装 DDP。多个 rank 保持相同步数，尾部补齐的载体权重为零，不重复计算真实样本。只有 rank 0 写日志与 checkpoint。Slurm 的资源请求、进程数和 CPU 线程必须相互匹配，详见 [多 GPU 指南](README_HPC_MULTI_GPU.md)。
+Windows PowerShell：
 
-preset 定义在 `synart_mech/model_presets.json`。启动时打印并记录实际唯一参数量，也可单独查看：
+```powershell
+Copy-Item configs/train.json configs/train.local.json
+```
+
+CPU 模板是 `small` 模型、1 epoch、batch size 1。GPU 新实验可改用 `configs/train_full_multi_gpu.json`：它默认 `scaled`、CUDA、FP32、每 GPU batch size 4。二者都是起步模板，数据和运行目录需自己填写。
+
+| 要改什么 | 配置字段与含义 |
+|---|---|
+| 数据位置 | `train_manifest`、`validation_manifest` |
+| 输出位置 | `output_dir`；新实验用新目录。`size_index_path` 指定原子数索引，留空则在输出目录生成 |
+| 运行设备 | `device` 为 `cpu` 或 `cuda`；`precision` 为 `fp32` 或 `bf16`。不支持 BF16 的 GPU 使用 FP32 |
+| 模型大小 | `model_preset`；`model` 内的字段覆盖预设 |
+| 一次处理多少记录 | `batch_size` 为每个进程的上限；`batch_token_budget` 限制“本批最大原子数 × 本批记录数”，`0` 表示不设这一预算 |
+| 梯度累积 | `accumulation_steps`；累积多个 batch 后更新参数 |
+| CPU 与加载 | `cpu_threads`、`num_workers` 均按每个训练进程设置；GPU 越多，总 CPU 需求通常越高 |
+| 训练长度 | `epochs` 为总目标轮数；完整训练使用 `max_records: 0`、`max_steps: 0` |
+| 输入上限 | `max_atoms`、`model.max_event_edits`；超限会报错，不会默默丢弃样本 |
+| 每轮验证 | `validation_limit: null` 表示全量，`evaluation_batch_size` 独立于训练 batch；`save_best: true` 保存最佳验证权重 |
+
+路径有三条规则：配置 JSON 内的路径相对该 JSON 所在目录；JSONL 内的 NPZ 路径相对 JSONL 所在目录；命令行路径相对当前工作目录。JSON 不展开 `$HOME`、`${VAR}` 或 `~`，不要把这些当作实际路径填写。
+
+可用预设及其记录的估算规模为：`small` 约 317 万参数，`scaled` 约 1,415 万，`v03_large` 约 2,311 万。`flower_scale` 与 `v03_large` 配置相同，保留这一名字是为了读取已有配置。修改模型字段后应重新查看实际参数量：
 
 ```bash
 python run.py parameters --config configs/train.local.json
+python run.py train --config configs/train.local.json
 ```
 
-## 恢复已有实验
+第二条命令开始训练。单 GPU 将配置设为 `device: "cuda"` 即可；Linux 多 GPU 的资源分配与启动方式见[多 GPU 指南](README_HPC_MULTI_GPU.md)。普通单进程训练不会初始化 DDP。
 
-**不要把新的公开模板直接用于恢复已有 run。** 从该 run 的 `config.snapshot.json` 派生配置，保留其实际模型、batch、精度、数据和优化器设置。
+训练可以抽取部分候选编辑来降低开销，并保证正确编辑在候选内；这不等于抽掉训练记录。正式验证始终使用完整候选。若大分子导致验证显存不足，先单独减小 `evaluation_batch_size`。
 
-下面变量由操作者填写；没有隐藏的个人目录或目标 epoch：
+## 看懂训练输出
+
+| 输出文件 | 用途 |
+|---|---|
+| `config.snapshot.json` | 本次运行实际使用的配置，续训以它为起点 |
+| `last.pt` | 最新保存的模型、优化器和训练进度，用于续训 |
+| `metrics.jsonl` | 参数更新时的训练统计 |
+| `validation.jsonl` | 每个完整 epoch 的验证结果 |
+| `best.pt`、`best.json` | 验证选出的权重及其指标，二者配套保存 |
+| `result.json` | 本次训练进程的结束状态；查看 `completed_requested_epochs` 判断是否完成目标轮数 |
+
+配置验证集后，每个完整 epoch 先保存 `last.pt`，再由各 GPU 分担验证记录。**所有进程完成验证后才进入下一轮训练。** 如果作业在验证期间中断，恢复训练不会自动补做这次验证，应先单独验证已保存的权重。
+
+`best` 的比较顺序是：先比较 `center_recall_at_k`，相同时再比较 `teacher_forced_token_accuracy`，还相同时选择更低的 `mean_loss`。它不是“loss 最小就一定是 best”。
+
+## 单独验证与测试
+
+下面以 `runs/example` 为运行目录。`--all` 必须显式写出，否则评估命令默认只读取前 100 条；`--device` 默认是 CPU，使用 GPU 时需写 `--device cuda`。
 
 ```bash
-export RUN_DIR='runs/example'
-export TOTAL_EPOCHS=2  # 仅示例；应高于已有配置的总目标
-python scripts/prepare_resume_config.py \
-  --source "$RUN_DIR/config.snapshot.json" \
-  --output configs/resume.local.json --epochs "$TOTAL_EPOCHS"
-python run.py train --config configs/resume.local.json --resume "$RUN_DIR/last.pt"
+python run.py evaluate --checkpoint runs/example/last.pt --manifest data/val/training_clean.jsonl --all --split validation --device cuda --batch-size 1 --max-atoms 256 --center-top-k 32 --select-best-dir runs/example --output runs/example/validation_full.json
 ```
 
-该工具设置全量 validation、评估 batch 及必需的 best 基线门槛，不修改模型、学习率或 batch。**先建立同一完整 validation 的 best 基线，再执行此恢复流程**，完整命令见多 GPU 指南。若快照中使用相对路径，输出应放在同一目录，例如 `"$RUN_DIR/resume.local.json"`，以保留解析含义；工具会拒绝改变路径含义。已有目标文件不会被覆盖。
+`--max-atoms` 与 `--center-top-k` 应与该实验的验证设置一致。只有全量 validation 可以选择 best，并且 checkpoint 必须位于完整 epoch 边界；数据清单和评估设置也必须与已有 best 相符。查看途中权重的指标时省略 `--select-best-dir`。报告应显示 `full_dataset: true`、`evaluated_records` 等于 `dataset_records`、`candidate_mode: "full"`。
 
-`last.pt` 保存最新训练状态；`best.pt` 用于模型评测。恢复要求 world size 一致，并校验模型、数据哈希、seed、batch、累积、候选、损失和数值设置等。`epochs` 是总目标；更换显卡型号但保持 world size 不保证逐位数值一致。当前 weights-only 模式同样要求 world size 匹配，不支持任意改变卡数后接续训练。
-
-有意从同架构权重建立新实验时，使用新的输出目录，并按支持的方式重置优化器和进度：
+模型选择完成后再评估独立 test，不用 test 挑选权重：
 
 ```bash
-python run.py train --config configs/new_experiment.local.json \
-  --resume runs/example/last.pt --weights-only
+python run.py evaluate --checkpoint runs/example/best.pt --manifest data/test/training_clean.jsonl --all --split test --device cuda --batch-size 1 --max-atoms 256 --center-top-k 32 --output runs/example/test_full.json
 ```
 
-架构不兼容或旧 schema 会明确报错，不要修改 checkpoint 字段绕过检查。正常终止会尝试在更新边界保存；硬杀进程可能回退到上次持久化 checkpoint。不要在任务运行时替换其代码、数据或 checkpoint。
+模板中的 `test_manifest` 只是记录测试集位置，训练循环不会自动运行 test；上面的 `--manifest` 仍需填写。
 
-续训前可用 `scripts/preflight_resume.py` 在原环境做 CPU 只读加载检查。它不启动训练或进程组，检查 schema、权重/优化器、进度、world size、锁定超参、数据身份及 best 基线。完整用法见 [多 GPU 操作指南](README_HPC_MULTI_GPU.md)。预检通过不能替代 NCCL、实际 CUDA 前向或全部 NPZ 内容检查。
+这些命令报告的是 **teacher forcing 下的诊断指标**：模型在已知正确编辑前缀的条件下预测下一个编辑。编辑 token 准确率不是完整产物生成准确率，中心召回率也不是整条机理正确率。当前仓库没有实现与 FlowER 论文同口径的产物/路径 Top-k 基准。
 
-## 全量验证、best 与测试
+## 接着已有权重续训
+
+不要用新的模板恢复旧实验。从原运行的 `config.snapshot.json` 生成续训配置，并保留原环境与数据。例如把总目标延长到 4 epoch：
 
 ```bash
-python run.py evaluate --checkpoint runs/example/last.pt \
-  --manifest data/val/training_clean.jsonl --all --split validation \
-  --batch-size 1 --select-best-dir runs/example \
-  --output runs/example/validation_full.json
-python run.py evaluate --checkpoint runs/example/best.pt \
-  --manifest data/test/training_clean.jsonl --all --split test \
-  --batch-size 1 --output runs/example/test_full.json
+python scripts/prepare_resume_config.py --source runs/example/config.snapshot.json --output runs/example/resume.local.json --epochs 4
 ```
 
-示例默认 CPU；CUDA 加 `--device cuda`，多 rank 加 `--distributed` 并用 torchrun 启动。根据实际数据设置 `--max-atoms`。best 只接受完整 validation，比较顺序为 center recall、teacher-forced token accuracy、较小 mean loss 的字典序；验证集哈希和评估口径必须一致。test 不参与选择。完整候选显存开销可能高于采样训练，应分别测量。
+`4` 是示例总轮数，不是再跑 4 轮，且必须大于源配置原有的总目标。输出放在快照同目录，避免相对路径改变含义；输出已存在时工具会拒绝覆盖。
 
-## 推理与物理后端
+这个工具会启用“恢复前必须已有完整验证 best”的检查。若当前还没有 `best.pt` / `best.json`，先对停止写入的、已完成一轮训练的 checkpoint 做上面的全量验证并选择 best，再预检和续训。详细命令见[多 GPU 指南](README_HPC_MULTI_GPU.md)。
+
+单进程 checkpoint 的续训命令为：
 
 ```bash
-python run.py predict --checkpoint runs/example/best.pt \
-  --source data/example/source.npz --beam-width 5 --steps 1 \
-  --output runs/example/candidates.json
+python run.py train --config runs/example/resume.local.json --resume runs/example/last.pt
 ```
 
-单条 predict 只接收源状态。没有训练好的 checkpoint 时，随机候选不代表预测能力。输出的 ranking 以同源空事件为参照，但跨源尺度与路线长度尚未校准。可行性及 STOP 仅在 checkpoint 记录实际训练过两类相应标签时启用。
+多 GPU checkpoint 必须用原来的进程数启动。当前版本不支持随意改变 GPU 数续训，`--weights-only` 也不能绕过这一检查。模型、训练清单、batch、累积、精度等关键设置必须匹配；目录叫 v0.3 或 v0.4 并不能证明权重兼容，实际会检查 checkpoint 内的格式标识和模型结构。
 
-新状态的 ESP/MO 必须更新；多步生成需 xTB 后端及其配置：
+## 生成候选反应
+
+已有训练权重和源状态 NPZ 后，可以做单步预测：
 
 ```bash
-python run.py predict --checkpoint runs/example/best.pt \
-  --source data/example/source.npz --steps 4 \
-  --feature-command-json configs/backend.json \
-  --physics-settings-json configs/physics.json \
-  --cache-dir .cache/physics --output runs/example/routes.json
+python run.py predict --checkpoint runs/example/best.pt --source data/example/source.npz --device cuda --steps 1 --beam-width 5 --output runs/example/candidates.json
 ```
 
-`xtb` 应在 PATH 中，或由操作者设置 `XTB_EXECUTABLE`。物理后端来源见 `physics_backend/PROVENANCE.md`；不导入旧神经网络。当前桥接仅支持其声明的闭壳层/立体范围，并核对 BE 往返一致；独立片段构象不等于真实接近姿态。修改物理方法、版本或构象策略后必须更新缓存身份。实验温度不是 xTB 电子展宽温度。
+`--beam-width` 控制保留的候选数。`--max-edits` 默认是 12，并受 checkpoint 的 `max_event_edits` 限制；需要更长事件时显式设置。已知反应温度可加 `--temperature-k 298.15`，未知则省略。
 
-## 验证与发布前隐私检查
+输出包含候选 BE 状态、编辑列表、模型概率和排序分数。排序分数用于比较候选，不是实验成功概率。只有 checkpoint 记录了相应正、负两类标签训练，可行性或 STOP 输出才会启用；可行性分数目前仍未校准。
 
-测试和 benchmark 命令见 [VALIDATION.md](VALIDATION.md)。仓库包含测试不表示这些测试已在当前机器或指定集群通过；没有发布硬件吞吐或工期保证。
+多步搜索中，新产生的状态需要自己的物理特征，不能沿用上一状态或真实答案的特征。配置 xTB 后，在项目根目录运行：
 
-真实路径、账号、配额、运行快照、日志、checkpoint、数据和环境应仅保存在被忽略的本地文件或项目外。通用模板只展示配置方式。发布时使用仓库提供的隐私检查及白名单导出工具，并检查其报告：
+```bash
+python run.py predict --checkpoint runs/example/best.pt --source data/example/source.npz --device cuda --steps 4 --feature-command-json configs/backend.json --physics-settings-json configs/physics.json --cache-dir .cache/physics --output runs/example/routes.json
+```
+
+这会按需计算并缓存新状态特征。`configs/backend.json` 指定后端命令；其中的 `python` 应指向当前环境，配置路径按当前工作目录解释。`configs/physics.json` 设置线程、特征点数、xTB 超时等。xTB 通过 `PATH` 或 `XTB_EXECUTABLE` 查找。
+
+当前后端采用每个分离片段一个构象、无额外构象优化、GFN2-xTB 单点计算；分离片段的构象并不表示真实的碰撞姿态。桥接器暂不支持重建带非零手性标签的状态。实验温度与 xTB 的电子展宽温度是不同参数。来源及限制见[物理后端说明](physics_backend/PROVENANCE.md)。
+
+## 公开代码与引用
+
+实际数据位置、账号和运行设置放在 `*.local.json`、被忽略的 `runs/` 或项目外。发布前运行：
 
 ```bash
 python scripts/check_public.py
 python scripts/export_public.py --dry-run
 ```
 
-确认检查通过后，可执行 `python scripts/export_public.py --output ../synart-public`（新目录）或 `--output ../synart-public.zip`。输出必须在源目录外，父目录已存在，目标尚不存在；默认不带输出路径时仅 dry-run。导出不会复制 `.git` 历史；建议在检查后的新导出目录中重新 `git init`。检查器查看当前白名单文件及是否追踪了排除项，不审查旧 commit 或 staged index 的所有内容。
+检查工具不扫描 Git 历史，也不会检查整个私人数据目录。目前导出白名单还没有包含 `README.zh-CN.md` 和 `docs/`，因此不能把导出结果直接视为完整发布包；需要另行核对并补齐中文说明和架构图。保留许可证及第三方来源文件。
 
-**`.gitignore` 不能保护网页拖拽上传、整目录 ZIP，也不能抹去已经提交的 Git 历史。** 不要直接把工作目录整体上传；导出只选择公开代码、测试、模板和文档。若曾提交敏感信息，需另行清理历史；若包含凭据还需撤销/轮换，不能只删除当前文件。第三方作者姓名、文献、版权和许可属于必要归属信息，应保留；本次脱敏不等于已经完成第三方许可的完整审核。
+BE 表示和机理生成的问题设置参考了 [FlowER](https://github.com/FongMunHong/FlowER)。本项目当前实现是图编辑生成模型，不使用 FlowER 的连续电子流匹配训练目标。相关工作：
 
+> Joung et al. *Electron flow matching for generative reaction mechanism prediction*. Nature 645, 115–123 (2025). [DOI: 10.1038/s41586-025-09426-9](https://doi.org/10.1038/s41586-025-09426-9).
 
-## 方法边界与归属
-
-本仓库实现的是**离散图编辑策略**：模型输出稀疏的 `(i, j, delta)` 编辑和 COMMIT，BE 作为外部账本、标签和守恒检查。
-
-BE 表示约定和基元机理生成的问题框架参考 FlowER（FongMunHong/FlowER，MIT）。这是独立实现；没有包含 FlowER 代码、权重或训练目标。上游许可和归属保留在 `physics_backend/upstream_notices/` 和 `physics_backend/PROVENANCE.md`。
-
-## License
-
-本仓库代码使用 MIT License，见 [LICENSE](LICENSE)。`physics_backend/` 中来自既有预处理项目的文件及其上游许可、来源说明保留在 `physics_backend/PROVENANCE.md` 和 `physics_backend/upstream_notices/`；发布或再分发时不得删除这些归属信息。训练数据、NPZ 特征和 checkpoint 不在本仓库的 MIT 授权范围内。
+代码采用 [MIT License](LICENSE)。复用的物理计算工具及第三方归属见 [PROVENANCE.md](physics_backend/PROVENANCE.md) 和 [NOTICE.md](physics_backend/upstream_notices/NOTICE.md)。训练数据、NPZ 特征和权重未随代码发布，其使用权限需单独确认。

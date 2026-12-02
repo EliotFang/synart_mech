@@ -1,203 +1,241 @@
-# synart_mech：Slurm 多 GPU 训练、验证与恢复
+# Slurm 多 GPU：训练、验证、续训和测试
 
-本指南使用通用路径和显式资源参数，不包含任何使用者的账号、集群、GPU 型号、训练进度或运行目录。所有命令由操作者在自己的环境执行；示例不是已验证的硬件配置。默认公开 JSON 仅用于开始新实验，已有训练必须使用其实际运行快照。
+本页适用于**单节点、一张或多张 GPU**。环境和文件准备见 [README_HPC.md](README_HPC.md)。在 Linux 集群登录节点、项目根目录执行以下提交命令；实际计算由 Slurm 放到计算节点运行。
 
-## 1. 上传什么
+提交工具只申请一个 Slurm task，再由 torchrun 为每张 GPU 启动一个进程。因此不要另外用 `srun -n GPU数量` 包住这些命令，否则可能重复启动多份作业。
 
-上传白名单导出的源代码、测试、配置模板、文档及必要归属文件；数据、checkpoint 和个人配置单独传到自己的存储位置。不要上传虚拟环境、缓存、私人报告或整份工作目录。跨系统重新建立环境，不直接搬运 Windows DLL 或现有 Linux 环境目录。
+## 1. 填写自己的资源和环境
 
-进入项目根目录，复制模板并编辑：
+先激活实际使用的 Python 环境，再设置下面的示例变量：
+
+```bash
+export PYTHON_BIN="$(command -v python)"
+GPU_COUNT=2
+CPU_COUNT=16
+MEMORY=64G
+PARTITION=your_gpu_partition
+WALLTIME=24:00:00
+source ./gpu_env.sh
+```
+
+其中 `2` 张 GPU、`16` 个 CPU、`64G` 内存和 24 小时只是命令示例，不是最低要求或个人训练配置。把分区名和数量改成实际申请值。`CPU_COUNT` 是节点总 CPU 数，配置中的 `cpu_threads` 和 `num_workers` 则按每个 GPU 进程计算。
+
+当前工具使用 Slurm 的 `--gres=gpu:数量` 申请 GPU，并要求作业内可见的 GPU 数恰好等于申请值。如果集群使用不同的 GPU 资源申请或隔离方式，应先按管理员说明调整提交脚本。脚本不支持多节点。
+
+如果集群要求账号、QoS 或特定节点类型，后面的命令可分别添加 `--account`、`--qos`、`--constraint`。CUDA module 可通过 `--cuda-module` 指定；已有环境的用法见[环境准备](README_HPC.md#2-选择-python-环境)。
+
+## 2. 理解四种提交模式
+
+| `--mode` | 用途 | 主要输入 |
+|---|---|---|
+| `scratch` | 从头训练 | 配置文件；输出目录必须新建或为空，不传 checkpoint |
+| `resume` | 从已有进度继续训练 | 原运行派生的配置、`last.pt`、原 GPU 进程数 |
+| `validate` | 独立全量验证 | checkpoint；验证清单默认取配置，可用 `--manifest` 指定 |
+| `test` | 独立全量测试 | checkpoint 和显式 `--manifest`；不能选择 best |
+
+`--dry-run` 只打印提交计划，**不提交**。它仍会检查配置、清单和 checkpoint 是否存在，所以应在文件上传后运行。核对输出后，重新运行同一条命令，去掉末尾的 `--dry-run`，才会调用 `sbatch`。
+
+提交工具还会传递必要的环境变量，不能只复制 dry-run 输出的最后一行 `sbatch` 命令就认为完全等价。最简单的做法是继续使用 `submit_slurm.py`。
+
+## 3. 从头训练
+
+先复制 GPU 模板，填写自己的数据、输出目录、模型、batch 和总 epoch：
 
 ```bash
 cp configs/train_full_multi_gpu.json configs/train.local.json
 ```
 
-通用 GPU 模板是新实验示例，不包含个人运行状态。CPU 入门模板为 `configs/train.json`。`*.local.json` 属于私人配置，不应进入 Git。训练 JSON 的相对路径以配置文件所在目录为基准；JSON 不展开 `$HOME` 或 `${VAR}`；为避免入口差异，也不要使用 `~`。
+完整数据训练使用 `max_records: 0`、`max_steps: 0`。每轮全量验证需要设置验证清单，以及：
 
-| 需要填写 | 位置 |
-|---|---|
-| train / validation manifest、输出目录、原子数索引 | JSON：`train_manifest`、`validation_manifest`、`output_dir`、`size_index_path` |
-| 设备、精度、模型、每 rank batch、累积 | JSON：`device`、`precision`、`model_preset`、`batch_size`、`accumulation_steps` |
-| 总目标 epoch | JSON：`epochs`；resume 时也是总目标，不是新增数量 |
-| worker / 线程 / 预取 | JSON：`num_workers`、`cpu_threads`、`prefetch_factor` |
-| GPU 数、节点总 CPU、队列、时限、内存 | 提交工具：`--gpus`、`--cpus`、`--partition`、`--time`、`--memory` |
-| 账号、QoS | 提交工具可选：`--account`、`--qos`；真实值留在私人命令中 |
-| scratch / resume / validate / test | 提交工具：`--mode` |
-| checkpoint | 非 scratch 模式的 `--checkpoint` |
-| 测试集、验证覆盖路径 | 提交工具：`--manifest`；test 必填，validate 可覆盖配置中的验证路径 |
-| 报告路径 | validate / test 的 `--report` |
-| Python、CUDA module | `--python-bin`、`--cuda-module` 或环境设置 |
-
-每 GPU 一个 rank，`num_workers`、`cpu_threads` 是每 rank 设置；`--cpus` 是节点总 CPU 配额，应为所有 rank 的加载和计算留余量。线程数不是内存上限；数据大小、padding 与完整候选也会影响显存和内存。
-
-## 2. 选择已有 Python/CUDA 环境
-
-`gpu_env.sh` 仅检查和选择已有环境，不安装或下载依赖。可在当前 Shell 设置自己的 `PYTHON_BIN`、`CUDA_MODULE`、`CUDA_HOME`；不使用 module 时不填写 CUDA module。也可将环境参数显式传给提交工具。
-
-```bash
-# 这些变量应由操作者设置为当前系统已有安装的位置/名称。
-: "${PYTHON_BIN:?请设置已有 Python 可执行文件路径}"
-source ./gpu_env.sh
-"$PY" run.py --help
+```json
+{
+  "validation_limit": null,
+  "evaluation_batch_size": 1,
+  "save_best": true,
+  "require_best_on_resume": false
+}
 ```
 
-提交前确认所选 Python 已安装本项目和所需 PyTorch/NumPy/RDKit，且 CUDA 发行包与驱动兼容。已有 NPZ 训练不调用 xTB；没有必要为了训练重新计算物理特征。
+这只是需要核对的字段，不能替代完整训练配置。从头训练还没有 best，所以不要求恢复基线。
 
-恢复已有实验时沿用先前成功运行的 Python、PyTorch、CUDA module 和其他集群初始化步骤；不需要因为替换本项目源码而重建或升级该环境。`--python-bin` 优先，其次继承 `PYTHON_BIN`，两者都没有时使用执行提交脚本的 Python（`sys.executable`）；该路径必须在计算节点也存在。`--cuda-module` 优先，其次继承 `CUDA_MODULE`；显式 `--cuda-module ""` 关闭自动 module load。额外依赖的 module/激活步骤仍须由使用者保留。`--dry-run` 输出可用于核对实际传递的环境，报告只留私人目录。
-
-移除私人默认值后，脚本不会猜测旧集群 CUDA 安装目录。如果原环境需要 CUDA/CUPTI 动态库，且没有 `nvcc` 可发现该目录，应由操作者将 `CUDA_HOME`（或 `CUDA_PATH`）设置为原来成功运行时使用的 CUDA 根目录，保留原 `LD_LIBRARY_PATH`，再 `source ./gpu_env.sh`。它会从该根目录补充 `extras/CUPTI/lib64` 和 `lib64`；不下载或安装任何库。只指定 Python 路径不等于完整恢复 CUDA 环境。
-
-若 module 已在提交 Shell 加载，但批处理 Shell 没有 `module` 命令，可显式传 `--cuda-module ""`，沿用 `--export=ALL` 传递的已加载环境；否则需按集群文档初始化 module。不要猜测通用 module 初始化路径。
-
-这些 Bash/Slurm 脚本是 Linux 集群入口。Windows 可使用本机 Python 的 CPU/单 GPU 路径，但不能运行本项目的原生 Windows CUDA 多 GPU DDP；也不能把 Windows 虚拟环境上传覆盖集群环境。
-
-## 3. 提交入口与资源
-
-`scripts/submit_slurm.py` 使用结构化参数生成 `sbatch` 命令；`--dry-run` 不提交作业，但仍检查配置、manifest 和 checkpoint 是否可访问，因此应在文件上传后的登录节点执行。移除 `--dry-run` 后才提交。没有个人资源默认值，必须显式提供 GPU、CPU、partition 和 time。单节点只申请一个 Slurm task，再由 torchrun 启动对应数量的 rank，避免重复启动多份训练。
-
-先设置适合自己的变量；下列检查不会给它们赋予隐含值：
+检查提交计划：
 
 ```bash
-: "${GPU_COUNT:?设置本次 GPU 数量}"
-: "${CPU_COUNT:?设置本节点总 CPU 数}"
-: "${PARTITION:?设置实际分区}"
-: "${WALLTIME:?设置 Slurm 时限，如 HH:MM:SS 或 D-HH:MM:SS}"
-```
-
-需要的内存、账号或 QoS 可添加 `--memory "$MEMORY"`、`--account "$ACCOUNT"`、`--qos "$QOS"`，只在变量确实设置且集群要求时添加。`SBATCH` 文件不会展开 Shell 变量；不要仅改变 torchrun 进程数而忘记申请对应 GPU 配额。
-
-## 4. 从头训练
-
-在 `configs/train.local.json` 中选择新输出目录并填写数据路径、模型和总 epoch。先检查提交命令：
-
-```bash
-python scripts/submit_slurm.py --mode scratch \
+"$PYTHON_BIN" scripts/submit_slurm.py --mode scratch \
   --config configs/train.local.json \
-  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" \
+  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" --memory "$MEMORY" \
   --partition "$PARTITION" --time "$WALLTIME" \
   --python-bin "$PYTHON_BIN" --dry-run
 ```
 
-核对后移除 `--dry-run` 再执行。scratch 不传 checkpoint。训练数据不做记录降采样；若需要有界 smoke，应另建私人配置并明确设置 `max_records` / `max_steps`，不要把 smoke 指标当全量训练指标。
+确认分区、Python、GPU/CPU、数据和输出路径正确后，去掉 `--dry-run` 提交。记下返回的 Job ID。日志写在项目根目录，名称类似 `synart_scratch.<JobID>.<节点>.out`。
 
-配置了 validation 时，每个完整 epoch 保存 `last.pt` 后由所有 rank 验证。完整验证使用 `validation_limit: null`、完整 canonical 候选；采样训练候选准确率不能替代它。
+训练结束一个完整 epoch 后，程序按顺序执行：
 
-## 5. 恢复前：停止写入、冻结 checkpoint、建立完整 validation 基线
+```text
+保存 last.pt → 所有 GPU 分担全量验证 → 汇总结果 → 必要时更新 best → 进入下一 epoch
+```
 
-先确认旧作业已经结束或安全保存，不要对正在训练的代码/数据/checkpoint 原地覆盖。查看 Slurm 状态、ExitCode、`result.json` 和日志，而不是仅判断 `last.pt` 是否存在。
+这是多 GPU 并行验证，**不是训练和验证同时运行**。只有进程 0 写日志与权重。验证固定使用 FP32 和完整编辑候选，可能比训练更慢；可以单独调小 `evaluation_batch_size`，不必因此减小训练 batch。
 
-用自己的目录和已完成进度设置变量：
+## 4. 单独做全量 validation，并建立 best
+
+通常新训练会自动产生 best。以下情况需要单独验证：旧版本尚未保存 best、某轮验证中断、需要对指定权重重新评估。
+
+先确认没有作业继续写这个运行目录。`--select-best` 要求 checkpoint 位于完整 epoch 边界；如果只想查看途中 checkpoint 的指标，省略 `--select-best`。然后填写实际运行位置和评估配置：
 
 ```bash
-: "${RUN_DIR:?设置实际运行目录}"
-: "${COMPLETED_EPOCH:?设置 checkpoint 已完成的 epoch}"
-: "${TRAIN_WORLD_SIZE:?设置原 checkpoint 的 world size}"
-python scripts/freeze_epoch.py \
-  --checkpoint "$RUN_DIR/last.pt" \
-  --output "$RUN_DIR/frozen.pt" \
+RUN_DIR=runs/experiment
+EVAL_CONFIG="$RUN_DIR/config.snapshot.json"
+CHECKPOINT="$RUN_DIR/last.pt"
+```
+
+`EVAL_CONFIG` 中的 `output_dir` 是 best 的保存位置。确认它确实指向这个运行目录，并核对 `validation_manifest`、`max_atoms`、`evaluation_batch_size`、`evaluation_center_top_k`。若需调整验证 batch，复制成同目录的私人评估配置后修改，不要覆盖原快照或改变训练参数。
+
+```bash
+"$PYTHON_BIN" scripts/submit_slurm.py --mode validate \
+  --config "$EVAL_CONFIG" --checkpoint "$CHECKPOINT" \
+  --report "$RUN_DIR/validation_full.json" --select-best \
+  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" --memory "$MEMORY" \
+  --partition "$PARTITION" --time "$WALLTIME" \
+  --python-bin "$PYTHON_BIN" --dry-run
+```
+
+去掉 `--dry-run` 提交。`validate` 脚本会自动使用 `--all --distributed`，不读取训练配置中的验证条数上限。可以用 `--manifest` 覆盖验证清单，但建立的 best 必须与后续续训使用同一份验证集。
+
+完成后检查：
+
+| 报告项 | 应看到什么 |
+|---|---|
+| `full_dataset` | `true` |
+| `evaluated_records`、`dataset_records` | 数值相同 |
+| `candidate_mode` | `full` |
+| epoch、optimizer step | 与被验证的 checkpoint 对应 |
+| `best.pt`、`best.json` | 选优成功后两者同时存在；已有更好的 best 时不更新也是正常结果 |
+
+选优先看中心召回率，再看 teacher-forced 编辑 token 准确率，最后看更低的 loss。不能把这个 token 准确率当成完整产物或完整机理生成正确率。test 不参与选优。
+
+### 可选：固定保存一份已完成 epoch 的权重
+
+如果准备升级代码或建立旧实验的验证基线，可以先复制出不再变化的 checkpoint：
+
+```bash
+COMPLETED_EPOCH=2
+TRAIN_WORLD_SIZE=2
+"$PYTHON_BIN" scripts/freeze_epoch.py \
+  --checkpoint "$RUN_DIR/last.pt" --output "$RUN_DIR/frozen.pt" \
   --epoch "$COMPLETED_EPOCH" --world-size "$TRAIN_WORLD_SIZE"
 ```
 
-工具要求匹配的 schema、完整 epoch 边界和 world size。若目标文件已存在但内容不同会拒绝覆盖；不要改写 checkpoint 字段绕过检查。途中 checkpoint 仍可用于普通恢复，但不能伪装成已完成 epoch 的 best 基线。
+两个数字都要填实际 checkpoint 的值。该工具不会停止训练；只有 checkpoint 位于完整 epoch 边界才会成功。它拒绝用不同内容覆盖已有 `frozen.pt`。验证这份固定权重时，将上文的 `CHECKPOINT` 设为 `"$RUN_DIR/frozen.pt"`。
 
-先用该实验实际配置和同一个完整 validation 建立 best：
+普通途中续训不需要强行冻结成完整 epoch。也不要手工修改 checkpoint 的 epoch 或进程数字段。
 
-```bash
-python scripts/submit_slurm.py --mode validate \
-  --config "$RUN_DIR/config.snapshot.json" \
-  --checkpoint "$RUN_DIR/frozen.pt" \
-  --report "$RUN_DIR/baseline_full_validation.json" --select-best \
-  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" \
-  --partition "$PARTITION" --time "$WALLTIME" \
-  --python-bin "$PYTHON_BIN" --dry-run
-```
+## 5. 续训
 
-若需覆盖 validation 路径，加 `--manifest`，但该路径必须与后续 resume 使用的验证集一致。检查命令后移除 `--dry-run` 提交，完成后核对报告：
+### A. 选择正确的配置
 
-- `full_dataset=true`、`evaluated_records=dataset_records`、`candidate_mode="full"`。
-- 报告的 epoch / optimizer step 与冻结 checkpoint 一致。
-- `best.pt` 与 `best.json` 同时存在，包含相同验证集哈希及评估口径。
-
-分片使用不重复的样本索引，空分片 rank 也参与同步；只有 rank 0 写输出。完整评估固定使用 FP32，恢复模型模式与 RNG。best 按 **center recall → teacher-forced token accuracy → 较小 mean loss** 字典序选择；不能与旧子集或不同口径指标混比。
-
-## 6. 从真实快照派生 resume 配置
-
-**新公开模板不是已有 run 的恢复配置。** 从其 `config.snapshot.json` 派生，不凭记忆重新填写 batch、模型或精度：
+如果只是因为时限中断、总目标不变，可以继续使用原来的实际训练配置，把下面的 `RUN_DIR` 设为原运行目录，并将 `RESUME_CONFIG` 指向那份配置，然后跳到 B。若要提高总目标轮数，从实际快照派生新配置，例如：
 
 ```bash
-: "${TOTAL_EPOCHS:?设置更高的总目标 epoch}"
-python scripts/prepare_resume_config.py \
+RUN_DIR=runs/experiment
+TOTAL_EPOCHS=4
+RESUME_CONFIG="$RUN_DIR/resume.local.json"
+"$PYTHON_BIN" scripts/prepare_resume_config.py \
   --source "$RUN_DIR/config.snapshot.json" \
-  --output configs/resume.local.json --epochs "$TOTAL_EPOCHS"
+  --output "$RESUME_CONFIG" --epochs "$TOTAL_EPOCHS"
 ```
 
-该工具仅修改总目标 epoch、全量 validation、评估 batch 和 `require_best_on_resume`；输出已存在会拒绝覆盖。快照若含相对路径，输出必须放在同一目录，例如 `"$RUN_DIR/resume.local.json"`，并在后续提交中使用该位置。不要在 JSON 中写字面 `$RUN_DIR`。
+`TOTAL_EPOCHS=4` 表示总共训练 4 轮；它必须大于源配置中的总目标，不是只大于当前已完成轮数。输出放在快照同目录，已经存在时工具会拒绝覆盖。
 
-resume 的 GPU 数必须等于 checkpoint 的 world size；模型、数据、batch、累积、seed、候选策略、损失及精度等也必须符合恢复检查。更换 GPU 型号不等于支持改变卡数；weights-only 目前也要求 world size 一致。
+生成工具保留模型、数据、学习率、batch 和累积等训练设置，仅修改：总 epoch、全量验证、验证 batch 为 1、`require_best_on_resume: true`。它不会强制把 `save_best` 改成 `true`；若希望后续自动更新 best，还要确认这一项已开启。
 
-### 只读续训预检（不启动训练）
+因此，使用这个工具派生配置后，必须先有匹配的 `best.pt` / `best.json`。若没有，先完成第 4 节。若已存在匹配的 best，不需要每次续训都重新冻结和建立基线。
 
-使用已停止写入的 checkpoint 和刚派生的真实续训配置。`RESUME_CONFIG` 填上一步实际输出位置，`TRAIN_WORLD_SIZE` 填原 checkpoint 的卡数。原训练 manifest 应保持逐字节不变，包括换行；不要上传新的公开模板覆盖实际运行快照。
+### B. 只读预检
+
+先设置原 checkpoint 的 GPU 进程数，再运行预检：
 
 ```bash
-: "${RESUME_CONFIG:?设置实际派生的续训配置路径}"
-: "${TRAIN_WORLD_SIZE:?设置原 checkpoint 的 world size}"
-: "${COMPLETED_EPOCH:?设置 checkpoint 已完成的 epoch}"
-source ./gpu_env.sh
-"$PY" scripts/preflight_resume.py \
+TRAIN_WORLD_SIZE=2
+"$PYTHON_BIN" scripts/preflight_resume.py \
   --checkpoint "$RUN_DIR/last.pt" --config "$RESUME_CONFIG" \
-  --world-size "$TRAIN_WORLD_SIZE" --expect-epoch "$COMPLETED_EPOCH" \
-  --stage resume --output "$RUN_DIR/preflight_resume.local.json"
+  --world-size "$TRAIN_WORLD_SIZE" --stage resume \
+  --output "$RUN_DIR/preflight_resume.local.json"
 ```
 
-只读检查 schema、模型严格加载、AdamW 状态、进度、rank RNG、锁定训练设置、manifest 身份及 best 元数据；不建立 DDP、默认不查询 GPU、不分配 CUDA 张量、不前向/反向、不重算特征、不修改 checkpoint 或运行日志。它会读取 manifest 文本和 CPU checkpoint，因此需要相应 CPU 内存和文件读取时间；不逐个解压所有 NPZ。
+这里的 `2` 也必须替换为原进程数。预检会读取 CPU checkpoint 和清单，检查模型、优化器、训练进度、随机状态、数据身份及 best 元数据，不启动训练，也不重算特征。它仍需要足够的 CPU 内存；在登录节点执行前遵守集群规定。
 
-若完整 validation 的 best 基线尚未建立，可先用 `--stage baseline` 检查恢复主体，再按第 5 节建立 best，最后以 `--stage resume` 重新检查。baseline 通过不等于已满足 resume 的 best 门槛。CPU 预检通常可在登录节点执行，但必须遵守本地队列对内存/计算的限制；需要探测 CUDA 时仅在获分配 GPU 的计算节点追加 `--probe-cuda`。该选项检查 CUDA 可见性、设备数量和所需精度支持，仍不执行模型计算。预检成功仍不证明 NCCL 通信、CUDA 算子、全部 NPZ 和显存已实测通过。
+- 报告已存在时换一个新文件名，或者省略 `--output` 只看终端；工具不会覆盖已有报告。
+- 若要核对“已完成第几轮”，可追加 `--expect-epoch`。该选项同时要求完整 epoch 边界，途中 checkpoint 不要添加。
+- 尚未建立 best 时，可先用 `--stage baseline` 检查恢复主体；建立 best 后还需再跑 `--stage resume`。
+- `--probe-cuda` 额外检查设备可见性和精度支持，只在已分配 GPU 的计算节点使用。
 
-退出码为零表示所执行的检查通过；非零时保留报告逐项处理，不要通过改 checkpoint 字段绕过检查。报告包含私人路径和运行配置，应留在被忽略的运行目录。`--output` 要求新文件，重复预检请换一个报告文件名，或省略 `--output` 仅查看终端输出。以下提交命令中的配置路径也应改成 `"$RESUME_CONFIG"`。
+退出码为 0 表示这些检查通过，不等于已经验证 NCCL 通信、所有 NPZ 或实际显存。非零时按报告处理，不要改 checkpoint 字段绕过。
 
+### C. 提交续训
 
 ```bash
-python scripts/submit_slurm.py --mode resume \
-  --config configs/resume.local.json --checkpoint "$RUN_DIR/last.pt" \
-  --gpus "$TRAIN_WORLD_SIZE" --cpus "$CPU_COUNT" \
+"$PYTHON_BIN" scripts/submit_slurm.py --mode resume \
+  --config "$RESUME_CONFIG" --checkpoint "$RUN_DIR/last.pt" \
+  --gpus "$TRAIN_WORLD_SIZE" --cpus "$CPU_COUNT" --memory "$MEMORY" \
   --partition "$PARTITION" --time "$WALLTIME" \
   --python-bin "$PYTHON_BIN" --dry-run
 ```
 
-检查后去掉 `--dry-run`。从 `last.pt` 恢复最新训练进度，不从更早的 best 倒退。每个完整 epoch 的验证日志包含 epoch/optimizer_step；只有更优的完整 validation 才更新 best，先前 baseline 可以一直保留。若训练因时限中断，仍以持久化进度为准。
+核对后去掉 `--dry-run`。续训用最新 `last.pt`；`best.pt` 可能来自更早的 epoch，用它续训会回退进度。
 
-## 7. 最后再运行独立 test
+当前代码要求 GPU 进程数与 checkpoint 相同。模型、训练清单、batch、累积、精度及其他锁定设置也要匹配；`--weights-only` 不支持绕过进程数检查。可以更换物理机器或 GPU 型号，但仍需满足这些条件和环境要求。
 
-先确认 `result.json` 达到了所配置的总目标 epoch，检查 best 元数据。不要仅凭 Slurm 作业退出就自动认为完成全部训练，也不要让 test 参与选模型。
+**如果上一次是在验证期间中断：** `last.pt` 可能已记录该轮训练完成，但还没有这一轮验证结果。恢复会从下一轮开始，不会自动补做验证。应先独立验证这份 `last.pt` 并完成 best 选择，再提交续训。
+
+## 6. 训练结束后跑独立 test
+
+先检查训练 `result.json` 中 `completed_requested_epochs` 为 `true`，再检查最后一次验证及 best 元数据。测试用选出的 `best.pt`：
 
 ```bash
-python scripts/submit_slurm.py --mode test \
-  --config configs/resume.local.json --checkpoint "$RUN_DIR/best.pt" \
-  --manifest data/test/training_clean.jsonl --report "$RUN_DIR/test_full.json" \
-  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" \
+TEST_MANIFEST=data/test/training_clean.jsonl
+"$PYTHON_BIN" scripts/submit_slurm.py --mode test \
+  --config "$RESUME_CONFIG" --checkpoint "$RUN_DIR/best.pt" \
+  --manifest "$TEST_MANIFEST" --report "$RUN_DIR/test_full.json" \
+  --gpus "$GPU_COUNT" --cpus "$CPU_COUNT" --memory "$MEMORY" \
   --partition "$PARTITION" --time "$WALLTIME" \
   --python-bin "$PYTHON_BIN" --dry-run
 ```
 
-这里的 test 路径仅为示例，应指向独立、已审计的测试集。test 不接受 best 选择。若单独重新验证最终 best，使用 `--mode validate` 并省略 `--select-best`。
+`TEST_MANIFEST` 要指向独立测试集。若未经历续训，将 `--config` 换成实际训练快照。去掉 `--dry-run` 提交；test 始终全量执行，不接受 `--select-best`。它评估的仍是 teacher-forced 指标，并不是自由生成 benchmark。
 
-## 8. 检查完成与保留文件
+独立验证或测试本身可以使用不同于训练时的评估进程数；**训练续接的进程数仍必须保持不变**。
+
+## 7. 怎样判断完成
+
+提交后用实际 Job ID 检查：
 
 ```bash
-squeue -u "$USER"
+JOB_ID=123456
+squeue -j "$JOB_ID"
 sacct -j "$JOB_ID" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
 cat "$RUN_DIR/result.json"
+tail -n 1 "$RUN_DIR/validation.jsonl"
 cat "$RUN_DIR/best.json"
-cat "$RUN_DIR/test_full.json"
 ```
 
-`JOB_ID` 由实际提交返回。结合调度器状态、退出码、日志、记录数和总 epoch 判断完成。
+`123456` 只是占位示例。队列里找不到作业不等于成功；结合 `sacct` 的 State/ExitCode、作业日志和输出报告判断。`result.json` 属于训练过程，独立 validation/test 应查看自己的 JSON 报告，且确认文件确实由本次作业更新。
 
-继续训练需要：`last.pt`、实际 config snapshot / resume 配置、原 manifest 与其引用 NPZ、原子数索引及日志。科研复现还应保存冻结 checkpoint、`best.pt` / `best.json`、完整 validation/test 报告、依赖版本和源码版本。它们可能含真实路径、数据身份和硬件信息，默认属于私人运行产物，不进入公开导出包。
+最后保留：`last.pt`、`best.pt`、`best.json`、实际配置、训练/验证日志、独立评估报告、源码和环境版本。续训还依赖原始清单及 NPZ；只有一个 `.pt` 文件不能还原完整实验。
 
-## 9. 验证边界
+## 8. 常见问题
 
-提交模板和代码并不保证特定硬件吞吐、显存或线性加速。完整候选对大分子可能明显慢于训练，应独立测量 `evaluation_batch_size`，不要通过切换采样候选来伪装完整指标。通信故障或硬杀进程仍受 timeout 限制。
+| 现象 | 先检查什么 |
+|---|---|
+| `Scratch output_dir must be new or empty` | 是否误用了已有运行目录；原子数索引、报告也会使目录非空。已有运行应 resume |
+| GPU 数量不匹配 | Slurm 实际分配、可见设备数、`--gpus`；不要手工把其他 GPU 加入可见列表 |
+| CPU 配额不足 | `--cpus` 至少覆盖 GPU 数乘 `cpu_threads`，同时考虑所有加载进程 |
+| BF16 不支持 | 新训练改用 FP32；已有训练不能随意改精度续训 |
+| 缺少 best 或验证设置不匹配 | 对停止写入的完整 epoch checkpoint 建立同一验证集、同一评估设置的 baseline |
+| NPZ 路径不存在 | 清单目录与特征目录关系是否原样迁移；不要在 JSON 写未展开的环境变量 |
+| 验证显存不足或很慢 | 完整候选开销通常更大；先减小评估 batch，再检查原子数。不要改成采样候选冒充全量指标 |
+| 作业结束但轮数未完成 | `result.json`、时限、信号中断、`max_steps` 及日志；从实际已保存进度恢复 |
+| 缺少 CUDA 动态库 | 确认 Python、module、CUDA 根目录与此前成功环境一致，见部署指南 |
 
-换模型/schema、改训练数据、换 world size、改变验证 split/签名或损坏 best 元数据时应保留报错并排查；不要删除字段绕过保护。测试命令见 [VALIDATION.md](VALIDATION.md)。
+所有路径、资源和报告都属于本地运行配置。公开仓库保留通用模板即可，不要上传私人账号、数据、checkpoint 或环境目录。

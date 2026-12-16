@@ -7,9 +7,9 @@ from pathlib import Path
 import zipfile
 
 try:
-    from .public_files import MAX_PUBLIC_FILE_BYTES, check_public, is_link, scan_text
+    from .public_files import MAX_PUBLIC_FILE_BYTES, PUBLIC_PNG_FILES, check_public, is_link, scan_bytes
 except ImportError:
-    from public_files import MAX_PUBLIC_FILE_BYTES, check_public, is_link, scan_text
+    from public_files import MAX_PUBLIC_FILE_BYTES, PUBLIC_PNG_FILES, check_public, is_link, scan_bytes
 
 
 class PublicReleaseError(ValueError):
@@ -47,15 +47,13 @@ def export_public(root: Path, output: Path | None = None, *, dry_run: bool = Fal
         raw = path.read_bytes()
         if len(raw) > MAX_PUBLIC_FILE_BYTES:
             raise PublicReleaseError(f"{relative}:0:unexpected_large_public_file")
-        try:
-            findings = scan_text(relative, raw.decode("utf-8-sig"))
-        except UnicodeError as exc:
-            raise PublicReleaseError("Public source changed into unreadable text") from exc
-        if findings or b"\0" in raw:
+        findings = scan_bytes(relative, raw)
+        if findings:
             raise PublicReleaseError(f"{relative}:0:public_source_changed_during_export")
         snapshots.append((relative, raw))
     report = {"dry_run": bool(dry_run or destination is None), "files": len(snapshots),
               "bytes": sum(len(raw) for _, raw in snapshots), "includes_git_history": False,
+              "images_require_manual_privacy_review": [name for name, _ in snapshots if name in PUBLIC_PNG_FILES],
               "sha256": {name: hashlib.sha256(raw).hexdigest() for name, raw in snapshots}}
     if report["dry_run"]:
         return report

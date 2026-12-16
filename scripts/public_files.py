@@ -10,13 +10,16 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import struct
 import subprocess
+import zlib
 
 PUBLIC_DIRECTORIES = frozenset({"synart_mech", "physics_backend", "configs", "scripts", "tests", "slurm"})
 PUBLIC_ROOT_FILES = frozenset({
-    "pyproject.toml", "run.py", ".gitignore", ".gitattributes", "gpu_env.sh", "README.md", "README_HPC.md",
+    "pyproject.toml", "run.py", ".gitignore", ".gitattributes", "gpu_env.sh", "README.md", "README.zh-CN.md", "README_HPC.md",
     "README_HPC_MULTI_GPU.md", "ARCHITECTURE.md", "BATCH_TRAINING.md", "PRIOR_ART.md",
-    "PROGRESS.md", "VALIDATION.md",
+    "PROGRESS.md", "VALIDATION.md", "SINGLE_STEP_EVALUATION.md", "ELECTRONIC_VALIDATION.md",
+    "MODEL_CARD.md", "RELEASING.md",
 })
 PUBLIC_EXTENSIONS = frozenset({".py", ".json", ".md", ".sh", ".sbatch", ".toml"})
 EXCLUDED_PARTS = frozenset({
@@ -25,6 +28,13 @@ EXCLUDED_PARTS = frozenset({
     "private", ".private", ".migration_backups", "runs", "data", "reports", "dist", "build", "outputs",
 })
 MAX_PUBLIC_FILE_BYTES = 8 * 1024 * 1024
+# Exact, reviewed documentation asset names only: arbitrary docs binaries are
+# not part of the public inventory. Pixel content still needs human review.
+PUBLIC_PNG_FILES = frozenset({"docs/architecture.png", "docs/architecture_electronic_current.png"})
+PUBLIC_DOC_FILES = frozenset({"docs/ARCHITECTURE_ELECTRONIC.md"})
+PUBLIC_ASSET_DIRECTORIES = frozenset(path.split("/", 1)[0] for path in PUBLIC_PNG_FILES | PUBLIC_DOC_FILES)
+MAX_PUBLIC_PNG_DIMENSION = 8192
+MAX_PUBLIC_PNG_PIXELS = 16 * 1024 * 1024
 PLACEHOLDER_WORDS = frozenset({"example", "example-user", "username", "user", "your-user", "placeholder"})
 
 
@@ -52,6 +62,8 @@ def allowed_relative(relative: str | PurePosixPath) -> bool:
         return False
     if len(path.parts) == 1:
         return path.name in PUBLIC_ROOT_FILES or _notice_name(path.name)
+    if path.as_posix() in PUBLIC_PNG_FILES | PUBLIC_DOC_FILES:
+        return True
     if path.parts[0] not in PUBLIC_DIRECTORIES:
         return False
     return (path.suffix.lower() in PUBLIC_EXTENSIONS or _notice_name(path.name)
@@ -72,7 +84,7 @@ def public_inventory(root: Path) -> tuple[list[Path], list[Finding]]:
     files: list[Path] = []
     findings: list[Finding] = []
     for item in sorted(root.iterdir(), key=lambda path: path.name):
-        relevant = item.name in PUBLIC_DIRECTORIES or allowed_relative(item.name)
+        relevant = item.name in (PUBLIC_DIRECTORIES | PUBLIC_ASSET_DIRECTORIES) or allowed_relative(item.name)
         if not relevant:
             continue
         if is_link(item):
@@ -82,7 +94,7 @@ def public_inventory(root: Path) -> tuple[list[Path], list[Finding]]:
             if allowed_relative(item.name):
                 files.append(item)
             continue
-        if item.name not in PUBLIC_DIRECTORIES:
+        if item.name not in (PUBLIC_DIRECTORIES | PUBLIC_ASSET_DIRECTORIES):
             continue
         for directory, children, names in os.walk(item, followlinks=False):
             folder = Path(directory)
@@ -166,6 +178,86 @@ def scan_text(relative: str, text: str) -> list[Finding]:
     return sorted(findings)
 
 
+def _validate_public_png(raw: bytes) -> None:
+    """Conservative stdlib-only validator for the allowlisted public RGB(A) diagrams.
+
+    Only 8-bit noninterlaced RGB/RGBA IHDR, IDAT and IEND chunks are accepted.
+    Metadata, comments, profiles, unknown chunks, invalid CRCs, excess pixels,
+    extra compressed streams and bytes after IEND are rejected. This does not
+    detect private text drawn into pixels or pixel steganography; review the
+    rendered diagram before publication. The exporter never strips/re-encodes.
+    """
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("png_invalid_signature")
+    offset, expected, row_size, height = 8, None, None, None
+    chunks = []
+    ended = False
+    while offset < len(raw):
+        if offset + 12 > len(raw):
+            raise ValueError("png_truncated_chunk")
+        length = struct.unpack_from(">I", raw, offset)[0]
+        kind = raw[offset + 4:offset + 8]
+        end = offset + 12 + length
+        if end > len(raw):
+            raise ValueError("png_truncated_chunk")
+        payload = raw[offset + 8:offset + 8 + length]
+        crc = struct.unpack_from(">I", raw, end - 4)[0]
+        if zlib.crc32(kind + payload) & 0xffffffff != crc:
+            raise ValueError("png_invalid_crc")
+        if kind == b"IHDR":
+            if offset != 8 or length != 13 or expected is not None:
+                raise ValueError("png_invalid_header")
+            width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", payload)
+            if not (1 <= width <= MAX_PUBLIC_PNG_DIMENSION and 1 <= height <= MAX_PUBLIC_PNG_DIMENSION) or width * height > MAX_PUBLIC_PNG_PIXELS:
+                raise ValueError("png_dimensions_outside_limits")
+            if depth != 8 or color not in (2, 6) or (compression, filtering, interlace) != (0, 0, 0):
+                raise ValueError("png_requires_8bit_noninterlaced_rgb_or_rgba")
+            row_size = width * (3 if color == 2 else 4) + 1
+            expected = row_size * height
+        elif kind == b"IDAT":
+            if expected is None or ended:
+                raise ValueError("png_invalid_chunk_order")
+            chunks.append(payload)
+        elif kind == b"IEND":
+            if expected is None or not chunks or length:
+                raise ValueError("png_invalid_end")
+            if end != len(raw):
+                raise ValueError("png_trailing_data")
+            ended = True
+        else:
+            raise ValueError("png_metadata_or_unapproved_chunk")
+        offset = end
+    if not ended or expected is None:
+        raise ValueError("png_missing_end")
+    try:
+        inflater = zlib.decompressobj()
+        pixels = inflater.decompress(b"".join(chunks), expected + 1)
+    except zlib.error as error:
+        raise ValueError("png_invalid_compressed_pixels") from error
+    if len(pixels) != expected or not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+        raise ValueError("png_pixel_stream_length_or_trailing_data")
+    if any(pixels[row * row_size] > 4 for row in range(height)):
+        raise ValueError("png_invalid_row_filter")
+
+
+def scan_bytes(relative: str, raw: bytes) -> list[Finding]:
+    """One byte-level policy shared by inventory checking and export snapshots."""
+    if len(raw) > MAX_PUBLIC_FILE_BYTES:
+        return [Finding(relative, 0, "unexpected_large_public_file")]
+    if PurePosixPath(relative.replace("\\", "/")).as_posix() in PUBLIC_PNG_FILES:
+        try:
+            _validate_public_png(raw)
+            return []
+        except ValueError as error:
+            return [Finding(relative, 0, str(error))]
+    if b"\0" in raw:
+        return [Finding(relative, 0, "binary_in_public_source")]
+    try:
+        return scan_text(relative, raw.decode("utf-8-sig"))
+    except UnicodeError:
+        return [Finding(relative, 0, "unreadable_public_text")]
+
+
 def _git_boundary(root: Path) -> list[Finding]:
     """Inspect tracked names only, never Git objects/history or private file bodies."""
     if not (root / ".git").exists():
@@ -192,10 +284,7 @@ def check_public(root: Path, *, inspect_git: bool = True) -> tuple[list[Path], l
                 findings.append(Finding(relative, 0, "unexpected_large_public_file"))
                 continue
             raw = path.read_bytes()
-            if b"\0" in raw:
-                findings.append(Finding(relative, 0, "binary_in_public_source"))
-                continue
-            findings.extend(scan_text(relative, raw.decode("utf-8-sig")))
+            findings.extend(scan_bytes(relative, raw))
         except (OSError, UnicodeError):
             findings.append(Finding(relative, 0, "unreadable_public_text"))
     if inspect_git:

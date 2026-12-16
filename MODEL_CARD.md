@@ -1,6 +1,6 @@
 # synart_mech model card
 
-This card describes the prepared **epoch-11 inference checkpoint** and the accompanying single-step results. It is separate from the generic training templates. The source package is version **0.4.0**; the checkpoint schema remains `synart_mech_tri_physics_batch_v2`. Electronic-state validation is an optional external generation/repair stage, not a new neural architecture or a retrained checkpoint.
+This card describes the prepared **epoch-11 inference checkpoint** and the accompanying single-step results. It is separate from the generic training templates. The source package is version **0.5.0**; the checkpoint schema remains `synart_mech_tri_physics_batch_v2`. Electronic-state validation is an optional external generation/repair stage, not a new neural architecture or a retrained checkpoint.
 
 ## Files and intended use
 

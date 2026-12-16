@@ -41,4 +41,4 @@ python -m pytest tests/test_electronic_state.py tests/test_repair_step_predictio
 
 Use the existing scientific environment for the second command. Neural tests require PyTorch. Detailed platform and training checks are in [VALIDATION.md](VALIDATION.md). Source packaging itself does not require training or feature computation.
 
-The source package version is 0.4.0. Record the source commit and chosen tag when publishing. The [model card](MODEL_CARD.md) documents the trained model and results; it does not add weights or result files to this upload list.
+The source package version is 0.5.0. Record the source commit and chosen tag when publishing. The [model card](MODEL_CARD.md) documents the trained model and results; it does not add weights or result files to this upload list.

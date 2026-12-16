@@ -1,4 +1,3 @@
-[NOTICE.md](https://github.com/user-attachments/files/35728090/NOTICE.md)
 # Attribution
 
 This project uses the bond-electron (BE) representation convention and the
@@ -14,7 +13,8 @@ Reference: Joung et al., Electron flow matching for generative reaction mechanis
 prediction, Nature 645, 115–123 (2025), https://doi.org/10.1038/s41586-025-09426-9.
 Code: https://github.com/FongMunHong/FlowER
 
-`sterics.py` and `resource_control.py` are reused from the author's existing
-Synart preprocessing project. xTB, RDKit, NumPy and PyTorch retain their
+`chemistry.py`, `features.py`, `molden.py` and `sterics.py` are reused from
+the author's existing Synart preprocessing project; see `PROVENANCE.md` for
+the exact snapshot hashes. `resource_control.py` is not shipped in this package. xTB, RDKit, NumPy and PyTorch retain their
 respective upstream licenses; no executable or model weights from those projects
 are included in this package.

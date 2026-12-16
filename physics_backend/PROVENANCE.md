@@ -1,4 +1,3 @@
-[PROVENANCE.md](https://github.com/user-attachments/files/35728141/PROVENANCE.md)
 # Existing CPU physics backend snapshot
 
 This directory contains four **unchanged files from the existing Synart

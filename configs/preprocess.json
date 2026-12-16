@@ -1,0 +1,24 @@
+{
+  "description": "CPU preprocessing. Paths in this config are relative to this file; a bare xtb name uses PATH. Missing reaction temperature remains unknown.",
+  "features": {
+    "xtb_executable": "xtb",
+    "threads": 1,
+    "surface_points": 32,
+    "steric_directions": 64,
+    "occupied": 8,
+    "virtual": 8,
+    "seed": 2026,
+    "timeout_seconds": 240,
+    "failure_policy": "error",
+    "electronic_temperature_kelvin": 300,
+    "accuracy": 1.0,
+    "max_scf_iterations": 250,
+    "lock_timeout_seconds": 900,
+    "raw_policy": "failed",
+    "cache_layout": "prefix"
+  },
+  "resources": {
+    "preprocess_workers": 1,
+    "cpu_budget": 1
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "mode": "repair",
+  "max_variants": 128,
+  "max_assignments": 128,
+  "max_search_nodes": 20000,
+  "max_alternatives": 4,
+  "max_repair_events": 8,
+  "max_repairs_per_event": 2,
+  "allow_bond_templates": true
+}

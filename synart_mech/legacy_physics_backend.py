@@ -139,6 +139,43 @@ def _atomic_json(path: Path, value: dict) -> None:
         temp.unlink(missing_ok=True)
 
 
+def load_bridge_features(state, path, *, backend_hashes=None):
+    """Read a committed built-in bridge result, refusing stale/corrupt caches.
+
+    The backend's raw NPZ checksum cannot equal the aligned output checksum;
+    validate the wrapper's output checksum and retain raw provenance separately.
+    External backends do not use this contract unless explicitly selected.
+    """
+    path = Path(path)
+    try:
+        metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or metadata.get("bridge") != "synart_mech_existing_physics_v1":
+            raise ValueError("Missing built-in bridge commit marker")
+        if metadata.get("output_npz_sha256") != _sha256(path):
+            raise ValueError("Bridge NPZ checksum does not match its commit marker")
+        requested = state_key(state["be"], state["atomic_numbers"], state["atom_maps"], state["atom_stereo"])
+        if metadata.get("requested_state_key") != requested:
+            raise ValueError("Bridge commit marker belongs to a different state")
+        if backend_hashes is not None and metadata.get("backend_source_sha256") != backend_hashes:
+            raise ValueError("Bridge backend provenance does not match physics settings")
+        raw = metadata.get("backend_metadata")
+        if (not isinstance(raw, dict) or raw.get("status") != "complete"
+                or raw.get("has_masked_failures") or raw.get("failures")):
+            raise ValueError("Bridge contains incomplete or masked quantum features")
+        fragments = raw.get("fragments")
+        if (not isinstance(fragments, list) or not fragments
+                or any(not isinstance(item, dict) or item.get("status") != "complete" for item in fragments)):
+            raise ValueError("Bridge does not confirm complete quantum features for every fragment")
+        arrays = load_state(path)
+        # Exact requested order matters to the neural decoder and external BE.
+        for name in ("be", "atomic_numbers", "atom_maps", "atom_stereo"):
+            if not np.array_equal(state[name], arrays[name]):
+                raise ValueError(f"Bridge output changed requested {name}")
+        return arrays
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise PhysicsBridgeError(f"Unverified built-in feature cache: {error}") from error
+
+
 def generate_features(raw_state, output, *, backend_root=None, settings=None,
                       cache_dir=None, xtb_executable=None) -> Path:
     """Compute through existing build_state, verify and export aligned NPZ.
@@ -160,14 +197,23 @@ def generate_features(raw_state, output, *, backend_root=None, settings=None,
     if "raw_policy" in allowed:
         values.setdefault("raw_policy", "failed")
     config = features.FeatureConfig(**values)
+    if getattr(config, "failure_policy", "error") != "error":
+        raise PhysicsBridgeError("Search physics requires failure_policy=error; masked failures cannot guide generated states")
     output = Path(output).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     cache = Path(cache_dir).expanduser().resolve() if cache_dir is not None else output.parent / "backend_cache"
     generated = Path(features.build_state(smiles, cache, config))
+    # Imported on use: preprocessing itself imports backend discovery above.
+    # The same strict QC gates training preparation and newly generated states.
+    from .preprocessing import _verified_state
+    try:
+        generated = _verified_state(generated, None, cache)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise PhysicsBridgeError(f"Backend feature quality check failed: {error}") from error
     arrays = align_and_verify(state, load_state(generated))
-    _atomic_npz(output, arrays)
     backend_metadata = generated.with_suffix(".json")
-    metadata = json.loads(backend_metadata.read_text(encoding="utf-8")) if backend_metadata.is_file() else None
+    metadata = json.loads(backend_metadata.read_text(encoding="utf-8"))
+    _atomic_npz(output, arrays)
     _atomic_json(output.with_suffix(".json"), {
         "bridge": "synart_mech_existing_physics_v1",
         "requested_state_key": state_key(state["be"], state["atomic_numbers"], state["atom_maps"], state["atom_stereo"]),

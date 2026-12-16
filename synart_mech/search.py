@@ -106,8 +106,11 @@ class SearchConfig:
     policy_weight: float = 1.0
     ranking_weight: float = 1.0
     length_penalty: float = 0.0
+    feature_refresh: str = "eager"
 
     def __post_init__(self) -> None:
+        if self.feature_refresh not in {"eager", "on_expand"}:
+            raise ValueError("feature_refresh must be eager or on_expand")
         for name in ("beam_width", "max_steps", "max_expansions"):
             value = getattr(self, name)
             minimum = 1 if name == "beam_width" else 0
@@ -284,7 +287,8 @@ def step_search(state: Any, policy: Policy, scorer: Scorer,
                 canonical_key: Callable[[Any], Hashable],
                 config: SearchConfig | None = None, *,
                 history_keys: Iterable[Hashable] = (),
-                max_candidates: int | None = None) -> StepSearchResult:
+                max_candidates: int | None = None,
+                cycle_key: Callable[[Any], Hashable] | None = None) -> StepSearchResult:
     """Validate complete events, then rerank them without applying edits piecemeal.
 
     Attempts include invalid events and STOP proposals. Candidate generation is
@@ -302,8 +306,10 @@ def step_search(state: Any, policy: Policy, scorer: Scorer,
         return StepSearchResult((), (), 0)
     source_key = _key(state, canonical_key)
     source_features = _features(feature_provider, state, source_key)
+    # Loop identity may ignore conformer changes while feature identity must not.
+    loop_key = cycle_key or canonical_key
     visited = set(history_keys)
-    visited.add(source_key)
+    visited.add(_key(state, loop_key))
     accepted: list[StepCandidate] = []
     rejected: list[Rejection] = []
     attempts = 0
@@ -326,7 +332,7 @@ def step_search(state: Any, policy: Policy, scorer: Scorer,
             rejected.append(Rejection(source_key, "invalid_event", str(exc), event))
             continue
         target_key = _key(target, canonical_key)
-        if not event.terminal and target_key in visited:
+        if not event.terminal and _key(target, loop_key) in visited:
             rejected.append(Rejection(source_key, "cycle", "state already occurs in this route", event))
             continue
         ranking = float(scorer.score(state, source_features, event))
@@ -362,12 +368,17 @@ def _extend(route: Route, candidate: StepCandidate, config: SearchConfig) -> Rou
 def beam_search(initial_state: Any, policy: Policy, scorer: Scorer,
                 feature_provider: FeatureProvider, executor: Executor,
                 canonical_key: Callable[[Any], Hashable],
-                config: SearchConfig | None = None) -> BeamSearchResult:
+                config: SearchConfig | None = None, *,
+                cycle_key: Callable[[Any], Hashable] | None = None) -> BeamSearchResult:
     """Search complete event sequences, retaining distinct histories per state.
 
-    Every newly generated state must obtain its own features before it is queued
-    (including at the depth/budget limit). A cache can avoid recomputing identical
-    states. The next policy call asks the provider again for that current state.
+    Default ``eager`` refresh preserves the original behavior: obtain every new
+    state's features, including pruned and depth-limit states. ``on_expand`` only
+    computes a state's features immediately before that state is expanded; no
+    final/pruned-state calculation is required. BOTH modes obtain this exact
+    source state's features before policy/scorer use; neither reuses old features.
+    ``cycle_key`` optionally identifies chemistry separately from conformers.
+    A cache can avoid recomputing identical states.
     ``max_expansions`` counts examined event proposals, not GPU batches or xTB
     seconds. Completed and incomplete routes are returned separately so a high
     partial score cannot be mistaken for successful chemical termination.
@@ -395,17 +406,30 @@ def beam_search(initial_state: Any, policy: Policy, scorer: Scorer,
                 incomplete.extend(replace(item, stop_reason="expansion_budget") for item in active[index:])
                 break
             result = step_search(route.state, policy, scorer, feature_provider, executor,
-                                 canonical_key, config, history_keys=route.state_keys,
-                                 max_candidates=remaining)
+                                 canonical_key, config,
+                                 history_keys=(_key(item, cycle_key or canonical_key)
+                                               for item in route.states),
+                                 max_candidates=remaining, cycle_key=cycle_key)
             attempts += result.attempts
             rejected.extend(result.rejected)
             if not result.candidates:
                 blocked_by_cycle = bool(result.rejected) and all(item.reason == "cycle" for item in result.rejected)
                 incomplete.append(replace(route, stop_reason="cycle_blocked" if blocked_by_cycle else "no_valid_candidates"))
             for candidate in result.candidates:
-                if candidate.state_key != route.state_keys[-1]:
-                    # Even states later pruned by the beam cannot borrow initial ESP.
-                    _features(feature_provider, candidate.state, candidate.state_key)
+                if (config.feature_refresh == "eager"
+                        and candidate.state_key != route.state_keys[-1]):
+                    # Original behavior remains default; on_expand defers this.
+                    try:
+                        _features(feature_provider, candidate.state, candidate.state_key)
+                    except FeatureUnavailableError:
+                        # Keep the generated route up to this candidate.  The
+                        # candidate cannot be expanded without features, but
+                        # the operator-visible intermediate is still useful and
+                        # must not be dropped merely because a later expansion
+                        # would be impossible.
+                        child = _extend(route, candidate, config)
+                        incomplete.append(replace(child, stop_reason="feature_unavailable"))
+                        continue
                 child = _extend(route, candidate, config)
                 if child.completed:
                     completed.append(child)

@@ -1,3 +1,14 @@
+# synart_mech：三物理模态驱动的基元事件生成
+
+![synart_mech 神经核心](docs/architecture.png)
+
+代码版本 0.4.0；checkpoint schema 仍为 `synart_mech_tri_physics_batch_v2`。当前版本的[电子态推理流程图](docs/ARCHITECTURE_ELECTRONIC.md)、[电子态规则](ELECTRONIC_VALIDATION.md)和[权重模型卡](MODEL_CARD.md)应配套阅读。新增校验在网络外，不改变训练好的参数。
+
+## 一句话说明
+
+给定一个反应物状态，模型输出一个基元步骤的稀疏图编辑：改哪些键、每个键改多少、什么时候提交。BE（bond/electron）矩阵只作为外部账本、监督标签和守恒检查，不进入神经网络编码器。
+
+---
 
 ## 1. 整体流程
 
@@ -17,7 +28,10 @@
               BE 账本执行：对称、非负、电子守恒、可选化学检查
                               │
                               ▼
-              独立 StepScorer 排序 → beam/候选 → 下一状态
+              可选电子态校验 → 有界修复 → 原 policy/StepScorer 重评分
+                              │
+                              ▼
+              StepScorer 排序 → beam/候选 → 下一状态
                               │
                               ▼
               新状态重新计算或读取物理特征
@@ -76,6 +90,8 @@ orbital   → 局部 AO 摘要   → 相位规范化 → 多头自注意力
                          ↓
                     原子表示
 ```
+
+六个方向指模态间的信息关系。代码为每个目标模态构造一次 query，对另外两个模态拼接的 key/value 做 attention；是否共享目标方向的参数由 preset 决定，不等于六套独立 attention。原子级 attention 仍有 N² 成本。局部 frame 是笛卡尔方向基，不是完整 Z-matrix，也不自动保证全局等变性。
 
 ### 为什么用局部表示
 
@@ -139,9 +155,17 @@ BE 是外部账本：
 
 BE 不进入编码器，也没有 BE embedding 或 BE 查询流。
 
+### 电子态派生账本
+
+`electronic_state.py` 从同一个 BE 与元素信息推导形式电荷、非键电子、键级、邻域和片段状态。形式电荷为 `q_i = V_i - BE_ii - sum(j != i, BE_ij)`；BE 总电子数为 `trace(BE) + 2*sum(i<j, BE_ij)`。两层共享状态，不独立维护另一套可能与 BE 冲突的电荷真值。
+
+校验只在完整事件提交后执行；解码前缀不必是合法中间体。省略电子配置为 off，audit 仅记录，enforce 拒绝非法完成事件，repair 在有限 H 归属/键级模板/电荷分配预算内尝试修复。原 softmax 不变，过滤后不重新归一化。在线修复须保持源原子映射和库存、总电荷/电子数及重原子邻接，并重新提取与评分符合原 grammar、center top-K 和长度限制的事件。离线修复另保留原排名分数，不能把它解释成新结构概率。
+
+O3、Br2 和过氧键采用受限环境规则；不会把任意相邻正负电荷变为双键，也不会把共振表示变成新机理步骤。在线 BE 状态尚未完整携带同位素；不能把离线显式 isotope 检查扩展为全流程保证。规则细节及失败状态见 [ELECTRONIC_VALIDATION.md](ELECTRONIC_VALIDATION.md)。
+
 ### 为什么需要元素和 atom map
 
-仅靠三个连续场无法唯一还原化学状态。  
+仅靠三个连续场无法唯一还原化学状态。
 元素、原子库存、atom map、已知手性和电子态仍然是必要信息。
 
 ---
@@ -230,11 +254,11 @@ top-K 中心内部动作
 
 | preset | 宽度/头数 | 层数（token/atom/fusion/decoder/scorer） | 参数量 |
 |---|---|---|---|
-| `small` | 较小 | 入门配置 | 小 |
+| `small` | 96 / 4 | 2 / 2 / 2 / 2 / 2 | 约 3.17M |
 | `scaled` | 256 / 8 | 2 / 4 / 3 / 3 / 2 | 约 14.2M |
 | `v03_large` / `flower_scale` | 256 / 8 | 3 / 6 / 4 / 4 / 2 | 约 23.1M |
 
-`v03_large` 是较大的研究配置，不表示一定更好。  
+`v03_large` 是较大的研究配置，不表示一定更好。
 实际参数量以启动日志或 `run.py parameters` 为准。
 
 模型通过部分层权重共享控制参数预算，但三个模态的输入投影和表示仍然分开。
@@ -285,9 +309,11 @@ best.json
 
 使用临时文件和 pending journal，避免两次 rename 之间中断导致文件不一致。
 
+自由生成 Top-k 使用 [共同单步评估](SINGLE_STEP_EVALUATION.md)，与此处 teacher-forced 指标分开。发布权重的实测汇总见[模型卡](MODEL_CARD.md)，不以测试选 best。
+
 ### test
 
-test 使用独立 CLI 和 Slurm 入口，不参与 best 选择。  
+test 使用独立 CLI 和 Slurm 入口，不参与 best 选择。
 不同验证子集、不同 manifest 或不同评估签名的结果不能混在一起选 best。
 
 ---
@@ -311,7 +337,7 @@ test 使用独立 CLI 和 Slurm 入口，不参与 best 选择。
 → 记录 policy/scorer 分数、循环、停止原因和预算
 ```
 
-新状态必须重新取得 ESP/MO，不能复用起始状态的特征。  
+每个实际展开的新状态必须取得自己的 ESP/steric/orbital，不能复用起始状态的特征。`on_expand` 模式可不计算被剪枝或已到最终深度状态的特征。
 缓存只能命中相同状态、相同构象和相同物理设置。
 
 搜索结果不是实验可行性证明；route score 是启发式累加，跨状态尺度和路线长度还没有校准。
@@ -364,6 +390,12 @@ test 使用独立 CLI 和 Slurm 入口，不参与 best 选择。
 - 报告中心召回、完整事件 top-k、有效性、校准，不只报告 teacher-forced loss。
 - 报告 unsupported 输入和模态缺失，不静默丢弃困难记录。
 
-相关来源和引用见 [PRIOR_ART.md](PRIOR_ART.md)。
+相关来源和引用见 [README.md](README.md#publishing-and-attribution) 和 [物理后端来源](physics_backend/PROVENANCE.md)。
 
 这些组合是待验证的研究假设，不保证优于所有模型，也不保证不存在相同思路的工作。
+
+## 输入与搜索接口
+
+`preprocessing.py` 复用现有 `physics_backend/`，生成原有 NPZ/JSONL。`quality.py` 在训练前核验来源计算、mask、映射和账本。`pipeline.py` 连接 source NPZ 或 source SMILES 与现有预测入口；目标三模态不参与编码，BE 仍只用于账本和候选。
+
+`search.py` 保留本项目独立事件搜索，实现事件预算与可选 `on_expand` 特征更新。化学循环身份与包含构象的物理缓存身份分开；每个实际展开的源必须有自己的三模态。`structures.py` 只导出连接关系供查看，不推断立体构型。排序仍为累计步骤评分，没有新增学习的整条路线 value。此次接口集成不修改网络结构、训练参数或 checkpoint schema。

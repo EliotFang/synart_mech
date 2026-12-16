@@ -161,9 +161,18 @@ compile_encoder的自动回退覆盖encoder编译/前向异常，并恢复该次
 ## 7. 主要实现位置
 
 - 核心与preset：synart_mech/model.py、model_presets.json、learning.py、data.py、cli.py、__init__.py；新增batching.py、objectives.py、trainer.py。
-- 配置与打包：configs/train.local.json、pyproject.toml。
+- 配置与打包：configs/train.json、configs/train_full_multi_gpu.json、pyproject.toml；configs/train.local.json 由使用者自行创建。
 - 新增测试：tests/test_model_presets.py、test_batch_data.py、test_batch_learning.py、test_ddp.py、ddp_worker.py。
 - 新增限量脚本：scripts/benchmark_batch.py。
 - 文档：README.md、ARCHITECTURE.md、PROGRESS.md、VALIDATION.md；新增BATCH_TRAINING.md。
 
 test_batch_learning还包含CUDA可用时的单GPU一次optimizer更新测试；无CUDA时明确skip。本说明不附带通过数量或吞吐结论；应保留自己的测试输出。inference.py 保留单条 predict 调用与 beam 语义。
+
+
+## 发布权重与批训练配置的区别
+
+已整理的 epoch-11 权重使用 `v03_large`、23,106,309 个参数；它不是 `small` smoke 模型。完整记录见[模型卡](MODEL_CARD.md)。这里的模板继续用于新实验，不能用模板覆盖原训练 snapshot。
+
+电子态校验及离线修复在推理/输出阶段执行；没有加入训练 loss，不改变 batch_v2 schema，也没有给现有权重补上 STOP 或可行性监督。训练指标与带规则生成的 Top-k 必须分别报告。
+
+单设备推理可加载公开 `weights/best.pt`；该文件已删除 optimizer/progress/RNG，不能 exact resume。训练 `--weights-only` 当前也要求原 world size=4、相同模型配置和新输出目录。完整续训仍需私有 `last.pt` 与原数据。打包说明见[发布指南](RELEASING.md)。

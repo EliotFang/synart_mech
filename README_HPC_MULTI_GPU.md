@@ -1,8 +1,14 @@
 # Slurm 多 GPU：训练、验证、续训和测试
 
+整理好的推理权重与历史训练结果见[模型卡](MODEL_CARD.md)，GitHub 代码上传见[发布指南](RELEASING.md)。公开 `weights/best.pt` 已移除优化器和进度，可单设备推理；本页的 resume、冻结 epoch 和建立训练 best 基线必须使用原始完整 checkpoint。`config.public.json` 只是脱敏记录，不能直接提交。
+
+已有 JSONL 的离线修复、生成后的电荷/键级/H 校验及启用命令，见[电子态检查与修复](ELECTRONIC_VALIDATION.md)。已有权重可继续使用；生成时添加 `--electronic-config configs/electronic_repair.json` 启用，省略则保持原行为。
+
 本页适用于**单节点、一张或多张 GPU**。环境和文件准备见 [README_HPC.md](README_HPC.md)。在 Linux 集群登录节点、项目根目录执行以下提交命令；实际计算由 Slurm 放到计算节点运行。
 
 提交工具只申请一个 Slurm task，再由 torchrun 为每张 GPU 启动一个进程。因此不要另外用 `srun -n GPU数量` 包住这些命令，否则可能重复启动多份作业。
+
+新 SMILES 数据先按 [CPU 预处理与质检流程](README_HPC.md#新数据先用-cpu-预处理和质检)生成清单和 NPZ，再启动 GPU 训练。已有四模态文件可以沿用，模型仍只将 source 的 ESP、位阻和轨道送入编码器，BE 留在外部。新增预处理、质检和搜索接口没有改变网络结构或 checkpoint schema；续训仍用原环境、原清单和原配置快照，并按下文预检。
 
 ## 1. 填写自己的资源和环境
 
@@ -224,7 +230,31 @@ cat "$RUN_DIR/best.json"
 
 最后保留：`last.pt`、`best.pt`、`best.json`、实际配置、训练/验证日志、独立评估报告、源码和环境版本。续训还依赖原始清单及 NPZ；只有一个 `.pt` 文件不能还原完整实验。
 
-## 8. 常见问题
+## 8. 用 best.pt 做单步生成和 beam
+
+这一步使用生成接口，不是前面 teacher-forced test 的延长。`predict` 是单进程，申请一张 GPU 即可；不要用多 GPU `torchrun` 包住它。预测加载权重不要求训练时的 GPU 数量，训练 resume 的限制仍然不变。以下命令在已分配的计算节点中运行：
+
+```bash
+"$PYTHON_BIN" run.py predict --checkpoint "$RUN_DIR/best.pt" \
+  --source data/example/source.npz --device cuda --steps 1 --beam-width 5 \
+  --output "$RUN_DIR/candidates.json"
+```
+
+没有 source NPZ 时，将 `--source` 换成 `--source-smiles "CCO" --preprocess-config configs/preprocess.local.json`；程序先用 CPU/xTB 准备源特征，再加载模型。多步 beam 的示例为：
+
+```bash
+"$PYTHON_BIN" run.py predict --checkpoint "$RUN_DIR/best.pt" \
+  --source data/example/source.npz --device cuda --steps 4 --beam-width 5 \
+  --builtin-physics --preprocess-config configs/preprocess.local.json \
+  --feature-refresh on_expand --max-expansions 100 --feature-timeout 600 \
+  --cache-dir .cache/physics --output "$RUN_DIR/routes.json"
+```
+
+计算节点需能运行 xTB。这个搜索按状态顺序展开，预处理配置中的 `preprocess_workers` 不会把 beam 并行成同样数量的量化作业；`features.threads` 仍控制每次 xTB 使用的 CPU。GPU 可能等待新状态的 CPU 计算，因此不要按训练吞吐估算搜索用时。`on_expand` 可减少对被剪枝和最后一层候选的计算；实际继续推理的状态必须取得自己的三模态。
+
+输出保存候选结构、编辑和评分，多步还保存终止原因及路径。达到深度或预算只是搜索停止，只有受监督的 STOP 才表示模型认为路径完成。路线分数不是实验成功率。`routes.json` 与特征缓存可以保留复核，但当前**没有 beam 运行进度 checkpoint**；中断后重提会重新搜索，并复用仍有效的物理缓存。更多参数及化学边界见[中文主说明](README.zh-CN.md#生成候选反应)。
+
+## 9. 常见问题
 
 | 现象 | 先检查什么 |
 |---|---|
@@ -239,3 +269,18 @@ cat "$RUN_DIR/best.json"
 | 缺少 CUDA 动态库 | 确认 Python、module、CUDA 根目录与此前成功环境一致，见部署指南 |
 
 所有路径、资源和报告都属于本地运行配置。公开仓库保留通用模板即可，不要上传私人账号、数据、checkpoint 或环境目录。
+
+
+## 单步生成和电子态修复
+
+本页 `validate` / `test` 提交的是 teacher-forced 诊断。自由生成 Top-5 按[共同单步评估](SINGLE_STEP_EVALUATION.md)另行运行，不能拿验证 token 准确率当作产物准确率。
+
+在已经申请的单 GPU 计算节点，可运行：
+
+```bash
+python scripts/generate_synart_step_predictions.py --requests data/requests.with_npz.jsonl --checkpoint weights/best.pt --device cuda --beam-width 5 --max-edits 32 --max-atoms 654 --electronic-config configs/electronic_repair.json --source-error-policy record --output outputs/steps_checked.jsonl
+```
+
+32/654 是与发布权重训练上限对应的示例，不保证所有分子都能放入任意显存。请求包含真实源 NPZ 和稳定 ID；未开启源特征计算时不会调用 xTB。这个脚本是顺序单步推理，不接受 DDP，不要用训练的 `torchrun` 包装它。多份作业可按互不重叠的请求 ID 分工，保持原始 ID，输出到不同路径后核对合并。
+
+移回结果时保留主 JSONL、`.diagnostics.jsonl.gz` 和 `.jsonl.run.json`；离线修复另保留报告。原始与 repaired 分开评分，电子配置只影响生成后的检查/修复，不改变训练或 teacher-forced validation。

@@ -17,6 +17,12 @@ logs/
 build/
 dist/
 release/
+# Local checkpoint metadata and benchmark reports can contain private paths.
+/checkpoints/
+/analysis_1000/
+/weights/
+/outputs/
+/results/
 *.egg-info/
 .migration_backups/
 private/
@@ -34,6 +40,11 @@ local.env
 *.npy
 *.safetensors
 *.jsonl
+# Preprocessing journals and state metadata belong in data/ or .cache/.
+*.sqlite
+*.sqlite-*
+preprocess_identity.json
+preprocess_report.json
 *.log
 *.out
 *.err

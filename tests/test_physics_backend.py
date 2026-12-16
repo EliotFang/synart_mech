@@ -39,9 +39,13 @@ class PhysicsBackendTests(unittest.TestCase):
         for name, length, width in (("steric", 64, 5), ("esp", 32, 5), ("orbital", 16, 8)):
             arrays[name] = np.broadcast_to(arrays["atom_maps"][:, None, None], (n, length, width)).astype(np.float32).copy()
             arrays[name + "_mask"] = np.ones((n, length), dtype=bool)
-        path = self.directory / "backend-generated.npz"
+        Path(cache).mkdir(parents=True, exist_ok=True)
+        path = Path(cache) / "backend-generated.npz"
         np.savez_compressed(path, **arrays)
-        path.with_suffix(".json").write_text(json.dumps({"mock_quantum": True, "etemp": config.electronic_temperature_kelvin}), encoding="utf-8")
+        path.with_suffix(".json").write_text(json.dumps({
+            "mock_quantum": True, "etemp": config.electronic_temperature_kelvin,
+            "status": "complete", "has_masked_failures": False, "failures": [],
+            "fragments": [{"status": "complete"}], "npz_sha256": bridge._sha256(path)}), encoding="utf-8")
         return path
 
     def test_default_snapshot_and_import_alias(self):
@@ -105,6 +109,9 @@ class PhysicsBackendTests(unittest.TestCase):
                 arrays = {key: source[key].copy() for key in source.files}
             arrays["be"][0, 0] += 2
             np.savez_compressed(path, **arrays)
+            marker = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+            marker["npz_sha256"] = bridge._sha256(path)
+            path.with_suffix(".json").write_text(json.dumps(marker), encoding="utf-8")
             return path
         with mock.patch.object(self.features, "build_state", side_effect=bad_output):
             with self.assertRaisesRegex(bridge.PhysicsBridgeError, "changed be"):
@@ -125,6 +132,69 @@ class PhysicsBackendTests(unittest.TestCase):
     def test_unknown_feature_configuration_fails(self):
         with self.assertRaisesRegex(bridge.PhysicsBridgeError, "Unknown physics settings"):
             bridge.generate_features(water(), self.output, settings={"invented_setting": 1})
+
+
+    def test_masked_failure_policy_is_rejected_before_calculation(self):
+        with mock.patch.object(self.features, "build_state") as calculate:
+            with self.assertRaisesRegex(bridge.PhysicsBridgeError, "failure_policy=error"):
+                bridge.generate_features(water(), self.output, settings={"failure_policy": "mask"})
+        calculate.assert_not_called()
+
+    def test_incomplete_raw_metadata_and_bad_checksum_are_not_exported(self):
+        variants = [
+            {"status": "failed"},
+            {"has_masked_failures": True},
+            {"failures": ["xTB did not converge"]},
+            {"fragments": [{"status": "failed"}]},
+            {"fragments": []},
+            {"npz_sha256": "incorrect"},
+        ]
+        for changes in variants:
+            with self.subTest(changes=changes):
+                def incomplete(*args):
+                    path = self.fake_build(*args)
+                    marker = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+                    marker.update(changes)
+                    path.with_suffix(".json").write_text(json.dumps(marker), encoding="utf-8")
+                    return path
+                with mock.patch.object(self.features, "build_state", side_effect=incomplete):
+                    with self.assertRaisesRegex(bridge.PhysicsBridgeError, "quality check"):
+                        bridge.generate_features(water(), self.output)
+                self.assertFalse(self.output.exists())
+
+    def test_raw_features_require_a_commit_marker(self):
+        def no_marker(*args):
+            path = self.fake_build(*args)
+            path.with_suffix(".json").unlink()
+            return path
+        with mock.patch.object(self.features, "build_state", side_effect=no_marker):
+            with self.assertRaisesRegex(bridge.PhysicsBridgeError, "quality check"):
+                bridge.generate_features(water(), self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_outer_cache_checks_output_hash_state_and_provenance(self):
+        with mock.patch.object(self.features, "build_state", side_effect=self.fake_build):
+            bridge.generate_features(water(), self.output)
+        marker_path = self.output.with_suffix(".json")
+        original = json.loads(marker_path.read_text(encoding="utf-8"))
+        expected = original["backend_source_sha256"]
+        actual = bridge.load_bridge_features(water(), self.output, backend_hashes=expected)
+        np.testing.assert_array_equal(actual["atom_maps"], water()["atom_maps"])
+        variants = [
+            ({"output_npz_sha256": "incorrect"}, "checksum"),
+            ({"requested_state_key": "another state"}, "different state"),
+            ({"backend_source_sha256": {}}, "provenance"),
+            ({"backend_metadata": {"status": "failed"}}, "incomplete"),
+            ({"backend_metadata": {"status": "complete", "fragments": [{"status": "failed"}]}}, "fragment"),
+        ]
+        for changes, error in variants:
+            with self.subTest(changes=changes):
+                marker_path.write_text(json.dumps(dict(original, **changes)), encoding="utf-8")
+                with self.assertRaisesRegex(bridge.PhysicsBridgeError, error):
+                    bridge.load_bridge_features(water(), self.output, backend_hashes=expected)
+        marker_path.unlink()
+        with self.assertRaises(bridge.PhysicsBridgeError):
+            bridge.load_bridge_features(water(), self.output, backend_hashes=expected)
 
 
 if __name__ == "__main__":

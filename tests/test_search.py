@@ -125,9 +125,16 @@ class SearchTests(unittest.TestCase):
         self.assertGreaterEqual(provider.calls.count("C"), 2)
         self.assertEqual(result.termination_reason, "completed")
 
-    def test_missing_new_features_raise_even_at_depth_limit(self):
-        with self.assertRaisesRegex(FeatureUnavailableError, "None"):
-            self.search({"A": [event("B")]}, SearchConfig(max_steps=1), Features(missing={"B"}))
+    def test_missing_new_features_keep_generated_state_as_incomplete(self):
+        # Generated chemistry is still inspectable even if its next source
+        # descriptors cannot be calculated. Never call this a completed route.
+        result = self.search({"A": [event("B")]}, SearchConfig(max_steps=1), Features(missing={"B"}))
+        self.assertFalse(result.completed_routes)
+        self.assertEqual(len(result.incomplete_routes), 1)
+        route = result.incomplete_routes[0]
+        self.assertEqual(route.stop_reason, "feature_unavailable")
+        self.assertFalse(route.completed)
+        self.assertEqual([state["name"] for state in route.states], ["A", "B"])
 
     def test_missing_initial_features_raise(self):
         with self.assertRaises(FeatureUnavailableError):
@@ -238,6 +245,56 @@ class SearchTests(unittest.TestCase):
     def test_mcts_is_explicitly_unimplemented(self):
         with self.assertRaisesRegex(NotImplementedError, "MCTS is not implemented"):
             mcts_search(value_function=lambda state: 0.0)
+
+
+    def test_on_expand_omits_pruned_and_final_state_features(self):
+        provider = Features(missing={"C", "D"})
+        policy = GraphPolicy({"A": [event("B", logp=-.1), event("C", logp=-2.)],
+                              "B": [event("D")]})
+        result = beam_search({"name": "A"}, policy, Ranker(), provider,
+                             GraphExecutor(), canonical,
+                             SearchConfig(beam_width=1, proposals_per_state=2, max_steps=2,
+                                          feature_refresh="on_expand"))
+        self.assertEqual(provider.calls, ["A", "B"])
+        self.assertEqual(policy.observed_features, [("A", "ESP:A"), ("B", "ESP:B")])
+        self.assertEqual(result.incomplete_routes[0].state["name"], "D")
+        self.assertEqual(result.incomplete_routes[0].stop_reason, "max_steps")
+
+    def test_on_expand_still_requires_current_state_features(self):
+        with self.assertRaises(FeatureUnavailableError):
+            self.search({"A": [event("B")], "B": [event("C")]},
+                        SearchConfig(max_steps=2, feature_refresh="on_expand"), Features(missing={"B"}))
+
+    def test_deferred_and_eager_have_same_routes_and_scores(self):
+        transitions = {"A": [event("B", logp=-.1), event("C", logp=-.2)],
+                       "B": [event("D")], "C": [event("E")],
+                       "D": [event(terminal=True)], "E": [event(terminal=True)]}
+        eager = self.search(transitions, SearchConfig(beam_width=2))
+        deferred = self.search(transitions, SearchConfig(beam_width=2, feature_refresh="on_expand"))
+        self.assertEqual([route.to_dict() for route in eager.routes],
+                         [route.to_dict() for route in deferred.routes])
+        self.assertEqual(eager.expansions, deferred.expansions)
+
+    def test_cycle_identity_can_ignore_new_conformers_without_merging_feature_keys(self):
+        source = {"name": "A", "geometry": "input"}
+        return_event = Event(({"name": "A", "geometry": "regenerated"},), -.1)
+        result = beam_search(source, GraphPolicy({"A": [event("B")], "B": [return_event]}),
+                             Ranker(), Features(), GraphExecutor(),
+                             lambda s: (canonical(s), s.get("geometry")),
+                             SearchConfig(feature_refresh="on_expand"), cycle_key=canonical)
+        self.assertEqual(result.rejected[-1].reason, "cycle")
+        self.assertEqual(result.incomplete_routes[0].stop_reason, "cycle_blocked")
+
+    def test_on_expand_zero_budget_never_requests_features(self):
+        provider = Features()
+        result = self.search({"A": [event("B")]},
+                             SearchConfig(max_expansions=0, feature_refresh="on_expand"), provider)
+        self.assertEqual(provider.calls, [])
+        self.assertEqual(result.expansions, 0)
+
+    def test_invalid_refresh_mode_fails_clearly(self):
+        with self.assertRaisesRegex(ValueError, "feature_refresh"):
+            SearchConfig(feature_refresh="reuse_initial")
 
 
 if __name__ == "__main__":

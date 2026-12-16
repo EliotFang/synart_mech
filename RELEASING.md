@@ -1,6 +1,6 @@
 # Publishing the source code
 
-GitHub contains the code needed to prepare features, train, generate and evaluate reactions, together with configuration examples, tests and usage documentation. **Weights, prediction results, datasets and private run files are outside the GitHub upload scope.** Their hosting location will be chosen separately.
+GitHub contains the code needed to prepare features, train, generate and evaluate reactions, together with configuration examples, tests and usage documentation. **Weights, prediction results, datasets and private run files are outside the GitHub source upload scope.** Inference weights are distributed through [GitHub release 0.5.0](https://github.com/EliotFang/synart_mech/releases/tag/0.5.0); prediction results accompany the ChemRxiv preprint **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation** as supplementary data.
 
 ## Source upload contents
 

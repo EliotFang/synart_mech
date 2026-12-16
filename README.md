@@ -6,6 +6,8 @@
 
 The model uses three precomputed molecular views — electrostatic potential (ESP), steric features, and compact orbital features — with a bond/electron (BE) ledger. The BE ledger is not an encoder input. An optional electronic-state check can validate or repair generated candidates.
 
+This repository accompanies the manuscript **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation** (ChemRxiv preprint in preparation).
+
 ## What you can do
 
 - Run a **single-step prediction** from a molecular state.
@@ -22,7 +24,7 @@ git clone https://github.com/EliotFang/synart_mech.git
 cd synart_mech
 ```
 
-Download the released inference checkpoint `best.pt` from the [GitHub Releases page](https://github.com/EliotFang/synart_mech/releases) and save it as:
+Download the released inference checkpoint `best.pt` from the [GitHub release 0.5.0](https://github.com/EliotFang/synart_mech/releases/tag/0.5.0) and save it as:
 
 ```text
 weights/best.pt
@@ -120,7 +122,7 @@ For benchmark evaluation and training, see the guides below. If you only want to
 ## Results and model details
 
 - [MODEL_CARD.md](MODEL_CARD.md): training setup, validation metrics, single-step results, limitations, and checkpoint details.
-- Evaluation result files are provided as supplementary data with the ChemRxiv preprint.
+- Evaluation result files accompany the ChemRxiv preprint **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation** as supplementary data.
 - Training data and processed feature files (`.npz`) are not included in this repository.
 
 ## Documentation

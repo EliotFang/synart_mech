@@ -2,9 +2,11 @@
 
 This card describes the prepared **epoch-11 inference checkpoint** and the accompanying single-step results. It is separate from the generic training templates. The source package is version **0.5.0**; the checkpoint schema remains `synart_mech_tri_physics_batch_v2`. Electronic-state validation is an optional external generation/repair stage, not a new neural architecture or a retrained checkpoint.
 
+Associated manuscript: **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation** (ChemRxiv preprint in preparation).
+
 ## Files and intended use
 
-Weights and processed results are managed separately from the GitHub source repository. Their hosting location has not been chosen; this card does not prescribe a platform or add those files to the source upload list.
+The inference weights are distributed through [GitHub release 0.5.0](https://github.com/EliotFang/synart_mech/releases/tag/0.5.0). The processed result files are provided as supplementary data with the ChemRxiv preprint. Training data and processed NPZ files remain outside the source repository.
 
 `best.pt` is **92,718,917 bytes (88.42 MiB)**. Its SHA-256 is:
 
@@ -94,6 +96,6 @@ The later **offline v3** Synart output is another post-processing run: 47/447 To
 
 ## Reproducibility and terms
 
-The processed data, weights and prediction files are maintained separately. Reproduction uses the original FlowER data split, the Synart preprocessing settings, the model configuration and the recorded search/evaluation settings. The source repository provides the corresponding interfaces and examples.
+Weights are hosted in GitHub Releases and prediction result files accompany the ChemRxiv supplementary data; processed training data and NPZ feature files are maintained separately. Reproduction uses the original FlowER data split, the Synart preprocessing settings, the model configuration and the recorded search/evaluation settings. The source repository provides the corresponding interfaces and examples.
 
-Source code is MIT licensed. Hosting and terms for weights and result files will be specified separately when they are shared. [RELEASING.md](RELEASING.md) covers only the GitHub source upload.
+Source code is MIT licensed. Separate terms for weights and result files apply; see their release and supplementary-data notices. [RELEASING.md](RELEASING.md) covers only the GitHub source upload.

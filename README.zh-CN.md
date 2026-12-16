@@ -6,6 +6,8 @@
 
 模型输入包括三种预先算好的分子特征：静电势（ESP）、位阻特征和紧凑轨道特征；另外用键/电子（BE）账本记录当前化学状态。BE 账本不直接输入神经网络。需要时，可以额外开启电子态检查和有限修复。
 
+本仓库对应论文 **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation**（ChemRxiv 预印本准备中）。
+
 ## 它能做什么
 
 - 从一个分子状态做**单步预测**。
@@ -22,7 +24,7 @@ git clone https://github.com/EliotFang/synart_mech.git
 cd synart_mech
 ```
 
-从 [GitHub Releases](https://github.com/EliotFang/synart_mech/releases) 下载推理权重 `best.pt`，保存为：
+从 [GitHub release 0.5.0](https://github.com/EliotFang/synart_mech/releases/tag/0.5.0) 下载推理权重 `best.pt`，保存为：
 
 ```text
 weights/best.pt
@@ -120,7 +122,7 @@ python run.py prepare \
 ## 结果和模型信息
 
 - [MODEL_CARD.md](MODEL_CARD.md)：训练设置、验证指标、单步评测结果、局限和权重信息。
-- 评测结果文件随 ChemRxiv 预印本的补充材料提供。
+- 评测结果文件随 ChemRxiv 预印本 **Physical Descriptors, Electronic-State Checks, and Data Quality in Elementary-Reaction Generation** 的补充材料提供。
 - 训练数据和预处理后的特征文件（`.npz`）不在本仓库中。
 
 ## 文档
